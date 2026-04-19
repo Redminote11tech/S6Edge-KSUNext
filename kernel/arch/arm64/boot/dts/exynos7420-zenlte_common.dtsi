@@ -94,7 +94,7 @@
 	};
 
 	chosen {
-		bootargs = "console=ttySAC1,115200n8 ess_setup=0x46000000";
+		bootargs = "console=ttySAC1,115200n8 ess_setup=0x46000000 androidboot.hardware=samsungexynos7420";
 		linux,initrd-start = <0x42000000>;
 		linux,initrd-end = <0x420FFFFF>;
 	};
@@ -372,7 +372,7 @@
 	};
 
 	rgb {
-		device_type = <0>;
+		led_device_type = <0>;
 		rgb-name = "led_w", "led_r", "led_g", "led_b";
 
 		normal_powermode_current = <10>;
@@ -1037,21 +1037,6 @@
 				cs-gpio = <&gpc3 5 0>;
 				samsung,spi-feedback-delay = <0>;
 			};
-		};
-	};
-
-	i2c@1c {
-		compatible = "i2c-gpio";
-		gpios = <&gpf5 3 0 &gpf5 2 0>;
-		i2c-gpio,delay-us = <2>;
-		#address-cells = <1>;
-		#size-cells = <0>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&fimc_is_vision>;
-		status = "disabled";
-		fimc-is-vision@20 {
-			compatible = "samsung,exynos5-fimc-is-sensor-6d1";
-			reg = <0x35>;
 		};
 	};
 
@@ -2121,186 +2106,17 @@
 				300 1896000 0 1586000 0 845000 400000 1 1 1
 				>;
 		};
-	};
-
-	input_booster {
-		status = "okay";
-		compatible = "input_booster";
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		booster_key@1 {
-			input_booster,label = "KEY";
-			input_booster,type = <0>;	/* BOOSTER_DEVICE_KEY */
-
-			input_booster,levels = <1>;
-
-			/* Frequency table */
-			/* for level	:	1_Head */
-			input_booster,cpu_freqs = <1000000>;
-			input_booster,hmp_boost = <1>;
-			input_booster,kfc_freqs = <0>;
-			input_booster,mif_freqs = <0>;
-			input_booster,int_freqs = <0>;
-
-			/* Time table */
-			input_booster,head_times = <500>;
-			input_booster,tail_times = <500>;
-			input_booster,phase_times = <0>;
+		
+		boot_device@9 {
+			net_boost,label="SWLAN";
+			net_boost,node="swlan0";
+			net_boost,table_size = <3>;
+			net_boost,table= <
+				20 1456000 0 1170000 0 0 0 0 0 0
+				60 1664000 0 1586000 0 0 0 0 0 0
+				180 2288000 0 1586000 0 845000 400000 1 1 1
+				>;
 		};
-		booster_key@2 {
-			input_booster,label = "TOUCHKEY";
-			input_booster,type = <1>;	/* BOOSTER_DEVICE_TOUCHKEY */
-
-			input_booster,levels = <1>;
-
-			/* Frequency table */
-			/* for level	:	1_Head */
-			input_booster,cpu_freqs = <1000000>;
-			input_booster,hmp_boost = <1>;
-			input_booster,kfc_freqs = <0>;
-			input_booster,mif_freqs = <0>;
-			input_booster,int_freqs = <0>;
-
-			/* Time table */
-			input_booster,head_times = <0>;
-			input_booster,tail_times = <200>;
-			input_booster,phase_times = <0>;
-		};
-		booster_key@3 {
-			input_booster,label = "TOUCH";
-			input_booster,type = <2>;	/* BOOSTER_DEVICE_TOUCH */
-
-			input_booster,levels = <1 2 3>;
-
-			/* Frequency table */
-			/* for level	:	1_Head, 2_Head, 2_Tail */
-			input_booster,cpu_freqs = <1000000 1000000 0>;
-			input_booster,hmp_boost = <1 1 0>;
-			input_booster,kfc_freqs = <800000 800000 1296000>;
-			input_booster,mif_freqs = <0 0 0>;
-			input_booster,int_freqs = <0 0 0>;
-
-			/* Time table */
-			input_booster,head_times = <130 130 0>;
-			input_booster,tail_times = <500 500 0>;
-			input_booster,phase_times = <0 0 0>;
-		};
-		booster_key@4 { // Input Booster +
-			input_booster,label = "MULTITOUCH";
-			input_booster,type = <3>;	/* BOOSTER_DEVICE_MULTITOUCH */
-
-			input_booster,levels = <1 2>;
-
-			/* Frequency table */
-			/* for level	:	1_Head 2_Tail*/
-			input_booster,cpu_freqs = <1100000 0>;
-			input_booster,hmp_boost = <1 1>;
-			input_booster,kfc_freqs = <800000 800000>;
-			input_booster,mif_freqs = <0 0>;
-			input_booster,int_freqs = <0 0>;
-
-			/* Time table */
-			input_booster,head_times = <1000 1000>;
-			input_booster,tail_times = <500 500>;
-			input_booster,phase_times = <0 0>;
-		};
-		booster_key@5 {
-			input_booster,label = "KEYBOARD";
-			input_booster,type = <4>;	/* BOOSTER_DEVICE_KEYBOARD */
-
-			input_booster,levels = <1 2>;
-
-			/* Frequency table */
-			/* for level	:	1_Head 2_Tail*/
-			input_booster,cpu_freqs = <1100000 1100000>;
-			input_booster,hmp_boost = <1 1>;
-			input_booster,kfc_freqs = <800000 800000>;
-			input_booster,mif_freqs = <0 0>;
-			input_booster,int_freqs = <0 0>;
-
-			/* Time table */
-			input_booster,head_times = <130 130>;
-			input_booster,tail_times = <0 0>;
-			input_booster,phase_times = <0 0>;
-		};
-		booster_key@6 {
-			input_booster,label = "MOUSE";
-			input_booster,type = <5>;	/* BOOSTER_DEVICE_MOUSE */
-
-			input_booster,levels = <1 2>;
-
-			/* Frequency table */
-			/* for level	:	1_Head 2_Tail*/
-			input_booster,cpu_freqs = <1000000 0>;
-			input_booster,hmp_boost = <1 0>;
-			input_booster,kfc_freqs = <800000 1200000>;
-			input_booster,mif_freqs = <0 0>;
-			input_booster,int_freqs = <0 0>;
-
-			/* Time table */
-			input_booster,head_times = <130 130>;
-			input_booster,tail_times = <500 500>;
-			input_booster,phase_times = <0 0>;
-		};
-		booster_key@7 {
-			input_booster,label = "MOUSE WHEEL";
-			input_booster,type = <6>;	/* BOOSTER_DEVICE_MOUSE */
-
-			input_booster,levels = <1 2>;
-
-			/* Frequency table */
-			/* for level	:	1_Head 2_Tail*/
-			input_booster,cpu_freqs = <1000000 0>;
-			input_booster,hmp_boost = <1 0>;
-			input_booster,kfc_freqs = <800000 0>;
-			input_booster,mif_freqs = <0 0>;
-			input_booster,int_freqs = <0 0>;
-
-			/* Time table */
-			input_booster,head_times = <130 0>;
-			input_booster,tail_times = <0 0>;
-			input_booster,phase_times = <0 0>;
-		};
-		booster_key@8 {
-			input_booster,label = "PEN & HOVER";
-			input_booster,type = <7>;	/* BOOSTER_DEVICE_PEN & HOVER */
-
-			input_booster,levels = <1 2>;
-
-			/* Frequency table */
-			/* for level	:	1_Head 2_Tail*/
-			input_booster,cpu_freqs = <1100000 0>;
-			input_booster,hmp_boost = <1 0>;
-			input_booster,kfc_freqs = <800000 1296000>;
-			input_booster,mif_freqs = <0 0>;
-			input_booster,int_freqs = <0 0>;
-
-			/* Time table */
-			input_booster,head_times = <130 130>;
-			input_booster,tail_times = <500 500>;
-			input_booster,phase_times = <0 0>;
-		};
-		booster_key@9 {
-			input_booster,label = "GAMEPAD";
-			input_booster,type = <8>;	/* BOOSTER_DEVICE_GAMEPAD */
-
-			input_booster,levels = <1 2>;
-
-			/* Frequency table */
-			/* for level	:	1_Head 2_Tail*/
-			input_booster,cpu_freqs = <1300000 0>;
-			input_booster,hmp_boost = <1 0>;
-			input_booster,kfc_freqs = <1200000 1296000>;
-			input_booster,mif_freqs = <0 0>;
-			input_booster,int_freqs = <0 0>;
-
-			/* Time table */
-			input_booster,head_times = <130 130>;
-			input_booster,tail_times = <500 500>;
-			input_booster,phase_times = <0 0>;
-		}; // Input Booster -
-		/* If you need to add new key type, add it this position */
 	};
 
 	simslot_count {

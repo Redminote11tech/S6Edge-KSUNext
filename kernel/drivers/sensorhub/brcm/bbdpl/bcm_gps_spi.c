@@ -105,11 +105,6 @@
 #include <asm/io.h>
 #include <asm/irq.h>
 
-#include <linux/moduleparam.h>
-
-static int wl_divide_gps = 2;
-module_param(wl_divide_gps, int, 0644);
-
 #define xCONFIG_SPI_BCM4773_DMA       0
 #define CONFIG_SPI_DMA_BITS_PER_WORD  32
 #define xCONFIG_SPI_NO_FULL_DUPLEX    0
@@ -877,7 +872,7 @@ static bcm4773_stat_t bcm4773_transfer( struct bcm4773_uart_port *bport, unsigne
 	transfer.len=length + 1;  // + 1 byte is for cmd_stat
 
 #ifdef CONFIG_SPI_DMA_BITS_PER_WORD
-    if ( (cmd_stat == (SSI_MODE_HALF_DUPLEX | SSI_WRITE_TRANS))  
+    if (cmd_stat == (SSI_MODE_HALF_DUPLEX | SSI_WRITE_TRANS)
 #ifdef  CONFIG_SPI_NO_FULL_DUPLEX	
 	      &&  
 	     (length >= SSI_MAX_RW_BYTE_COUNT) 
@@ -1833,7 +1828,7 @@ static int bcm4773_resume( struct spi_device *spi )
 	}
 	spin_unlock_irqrestore( &bport->irq_lock, flags);
 
-	wake_lock_timeout(&g_bport->bcm4773_wake_lock, HZ/wl_divide_gps);
+	wake_lock_timeout(&g_bport->bcm4773_wake_lock, HZ/2);
 
 	return 0;
 }

@@ -170,9 +170,9 @@ static inline void ION_EVENT_ALLOC(struct ion_buffer *buffer, ktime_t begin)
 	log->begin = begin;
 	log->done = ktime_get();
 	data->id = buffer;
-	data->heap = buffer->heap;
 	data->size = buffer->size;
 	data->flags = buffer->flags;
+	strlcpy(data->heapname, buffer->heap->name, sizeof(data->heapname));
 }
 
 static inline void ION_EVENT_FREE(struct ion_buffer *buffer, ktime_t begin)
@@ -186,9 +186,9 @@ static inline void ION_EVENT_FREE(struct ion_buffer *buffer, ktime_t begin)
 	log->begin = begin;
 	log->done = ktime_get();
 	data->id = buffer;
-	data->heap = buffer->heap;
 	data->size = buffer->size;
 	data->shrinker = (buffer->private_flags & ION_PRIV_FLAG_SHRINKER_FREE);
+	strlcpy(data->heapname, buffer->heap->name, sizeof(data->heapname));
 }
 
 static inline void ION_EVENT_MMAP(struct ion_buffer *buffer, ktime_t begin)
@@ -202,8 +202,8 @@ static inline void ION_EVENT_MMAP(struct ion_buffer *buffer, ktime_t begin)
 	log->begin = begin;
 	log->done = ktime_get();
 	data->id = buffer;
-	data->heap = buffer->heap;
 	data->size = buffer->size;
+	strlcpy(data->heapname, buffer->heap->name, sizeof(data->heapname));
 }
 
 void ION_EVENT_SHRINK(struct ion_device *dev, size_t size)
@@ -228,9 +228,9 @@ void ION_EVENT_CLEAR(struct ion_buffer *buffer, ktime_t begin)
 	log->begin = begin;
 	log->done = ktime_get();
 	data->id = buffer;
-	data->heap = buffer->heap;
 	data->size = buffer->size;
 	data->flags = buffer->flags;
+	strlcpy(data->heapname, buffer->heap->name, sizeof(data->heapname));
 }
 
 static struct ion_task *ion_buffer_task_lookup(struct ion_buffer *buffer,
@@ -383,6 +383,7 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 
 	buffer->heap = heap;
 	buffer->flags = flags;
+	buffer->size = len;
 	kref_init(&buffer->ref);
 
 	ret = heap->ops->allocate(heap, buffer, len, align, flags);
@@ -399,7 +400,6 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 	}
 
 	buffer->dev = dev;
-	buffer->size = len;
 
 	table = heap->ops->map_dma(heap, buffer);
 	if (WARN_ONCE(table == NULL,
@@ -441,13 +441,14 @@ static struct ion_buffer *ion_buffer_create(struct ion_heap *heap,
 	   our systems the only dma_address space is physical addresses.
 	   Additionally, we can't afford the overhead of invalidating every
 	   allocation via dma_map_sg. The implicit contract here is that
-	   memory comming from the heaps is ready for dma, ie if it has a
+	   memory coming from the heaps is ready for dma, ie if it has a
 	   cached mapping that mapping has been invalidated */
 	for_each_sg(buffer->sg_table->sgl, sg, buffer->sg_table->nents, i)
 		sg_dma_address(sg) = sg_phys(sg);
 	mutex_lock(&dev->buffer_lock);
 	ion_buffer_add(dev, buffer);
 	mutex_unlock(&dev->buffer_lock);
+	atomic_long_add(len, &heap->total_allocated);
 	return buffer;
 
 err:
@@ -477,6 +478,7 @@ void ion_buffer_destroy(struct ion_buffer *buffer)
 		kfree(iovm_map);
 	}
 
+	atomic_long_sub(buffer->size, &buffer->heap->total_allocated);
 	buffer->heap->ops->unmap_dma(buffer->heap, buffer);
 	buffer->heap->ops->free(buffer);
 	if (buffer->pages)
@@ -518,6 +520,9 @@ static int ion_buffer_put(struct ion_buffer *buffer)
 static void ion_buffer_add_to_handle(struct ion_buffer *buffer)
 {
 	mutex_lock(&buffer->lock);
+	if (buffer->handle_count == 0)
+		atomic_long_add(buffer->size, &buffer->heap->total_handles);
+
 	buffer->handle_count++;
 	mutex_unlock(&buffer->lock);
 }
@@ -542,7 +547,9 @@ static void ion_buffer_remove_from_handle(struct ion_buffer *buffer)
 		task = current->group_leader;
 		get_task_comm(buffer->task_comm, task);
 		buffer->pid = task_pid_nr(task);
+		atomic_long_sub(buffer->size, &buffer->heap->total_handles);
 	}
+	atomic_long_sub(buffer->size, &buffer->heap->total_handles);
 	mutex_unlock(&buffer->lock);
 }
 
@@ -622,21 +629,21 @@ static int ion_handle_put_nolock(struct ion_handle *handle)
 	return ret;
 }
 
-int ion_handle_put(struct ion_client *client, struct ion_handle *handle)
+int ion_handle_put(struct ion_handle *handle)
 {
 	bool valid_handle;
 	int ret;
 
-	mutex_lock(&client->lock);
-	valid_handle = ion_handle_validate(client, handle);
+	mutex_lock(&handle->client->lock);
+	valid_handle = ion_handle_validate(handle->client, handle);
 
 	if (!valid_handle) {
 		WARN(1, "%s: invalid handle passed to free.\n", __func__);
-		mutex_unlock(&client->lock);
+		mutex_unlock(&handle->client->lock);
 		return -EINVAL;
 	}
 	ret = ion_handle_put_nolock(handle);
-	mutex_unlock(&client->lock);
+	mutex_unlock(&handle->client->lock);
 
 	return ret;
 }
@@ -713,6 +720,18 @@ static struct ion_handle *ion_handle_get_by_id_nolock(struct ion_client *client,
 		return ion_handle_get_check_overflow(handle);
 
 	return ERR_PTR(-EINVAL);
+}
+
+struct ion_handle *ion_handle_get_by_id(struct ion_client *client,
+						int id)
+{
+	struct ion_handle *handle;
+
+	mutex_lock(&client->lock);
+	handle = ion_handle_get_by_id_nolock(client, id);
+	mutex_unlock(&client->lock);
+
+	return handle;
 }
 
 static int ion_handle_add(struct ion_client *client, struct ion_handle *handle)
@@ -821,7 +840,7 @@ static struct ion_handle *__ion_alloc(struct ion_client *client, size_t len,
 	ret = ion_handle_add(client, handle);
 	mutex_unlock(&client->lock);
 	if (ret) {
-		ion_handle_put(client, handle);
+		ion_handle_put(handle);
 		handle = ERR_PTR(ret);
 		trace_ion_alloc_fail(client->name, (unsigned long ) buffer,
 					len, align, heap_id_mask, flags);
@@ -868,7 +887,7 @@ static void user_ion_free_nolock(struct ion_client *client, struct ion_handle *h
 		WARN(1, "%s: invalid handle passed to free.\n", __func__);
 		return;
 	}
-	if (!handle->user_ref_count > 0) {
+	if (!(handle->user_ref_count > 0)) {
 		WARN(1, "%s: User does not have access!\n", __func__);
 		return;
 	}
@@ -1519,27 +1538,23 @@ static struct dma_buf_ops dma_buf_ops = {
 	.kunmap = ion_dma_buf_kunmap,
 };
 
-static struct dma_buf *__ion_share_dma_buf(struct ion_client *client,
-					   struct ion_handle *handle,
-					   bool lock_client)
+struct dma_buf *ion_share_dma_buf(struct ion_client *client,
+						struct ion_handle *handle)
 {
 	struct ion_buffer *buffer;
 	struct dma_buf *dmabuf;
 	bool valid_handle;
 
-	if (lock_client)
-		mutex_lock(&client->lock);
+	mutex_lock(&client->lock);
 	valid_handle = ion_handle_validate(client, handle);
 	if (!valid_handle) {
 		WARN(1, "%s: invalid handle passed to share.\n", __func__);
-		if (lock_client)
-			mutex_unlock(&client->lock);
+		mutex_unlock(&client->lock);
 		return ERR_PTR(-EINVAL);
 	}
 	buffer = handle->buffer;
 	ion_buffer_get(buffer);
-	if (lock_client)
-		mutex_unlock(&client->lock);
+	mutex_unlock(&client->lock);
 
 	dmabuf = dma_buf_export(buffer, &dma_buf_ops, buffer->size, O_RDWR);
 	if (IS_ERR(dmabuf)) {
@@ -1549,21 +1564,14 @@ static struct dma_buf *__ion_share_dma_buf(struct ion_client *client,
 
 	return dmabuf;
 }
-
-struct dma_buf *ion_share_dma_buf(struct ion_client *client,
-				  struct ion_handle *handle)
-{
-	return __ion_share_dma_buf(client, handle, true);
-}
 EXPORT_SYMBOL(ion_share_dma_buf);
 
-static int __ion_share_dma_buf_fd(struct ion_client *client,
-				  struct ion_handle *handle, bool lock_client)
+int ion_share_dma_buf_fd(struct ion_client *client, struct ion_handle *handle)
 {
 	struct dma_buf *dmabuf;
 	int fd;
 
-	dmabuf = __ion_share_dma_buf(client, handle, lock_client);
+	dmabuf = ion_share_dma_buf(client, handle);
 	if (IS_ERR(dmabuf))
 		return PTR_ERR(dmabuf);
 
@@ -1573,18 +1581,7 @@ static int __ion_share_dma_buf_fd(struct ion_client *client,
 
 	return fd;
 }
-
-int ion_share_dma_buf_fd(struct ion_client *client, struct ion_handle *handle)
-{
-	return __ion_share_dma_buf_fd(client, handle, true);
-}
 EXPORT_SYMBOL(ion_share_dma_buf_fd);
-
-static int ion_share_dma_buf_fd_nolock(struct ion_client *client,
-				       struct ion_handle *handle)
-{
-	return __ion_share_dma_buf_fd(client, handle, false);
-}
 
 struct ion_handle *ion_import_dma_buf(struct ion_client *client, int fd)
 {
@@ -1616,7 +1613,7 @@ struct ion_handle *ion_import_dma_buf(struct ion_client *client, int fd)
 	}
 
 	handle = ion_handle_create(client, buffer);
-	if (IS_ERR(handle)) {
+	if (IS_ERR(handle)){
 		mutex_unlock(&client->lock);
 		goto end;
 	}
@@ -1624,7 +1621,7 @@ struct ion_handle *ion_import_dma_buf(struct ion_client *client, int fd)
 	ret = ion_handle_add(client, handle);
 	mutex_unlock(&client->lock);
 	if (ret) {
-		ion_handle_put(client, handle);
+		ion_handle_put(handle);
 		handle = ERR_PTR(ret);
 	}
 
@@ -1876,15 +1873,11 @@ static long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		struct ion_handle *handle;
 
-		mutex_lock(&client->lock);
-		handle = ion_handle_get_by_id_nolock(client, data.handle.handle);
-		if (IS_ERR(handle)) {
-			mutex_unlock(&client->lock);
+		handle = ion_handle_get_by_id(client, data.handle.handle);
+		if (IS_ERR(handle))
 			return PTR_ERR(handle);
-		}
-		data.fd.fd = ion_share_dma_buf_fd_nolock(client, handle);
-		ion_handle_put_nolock(handle);
-		mutex_unlock(&client->lock);
+		data.fd.fd = ion_share_dma_buf_fd(client, handle);
+		ion_handle_put(handle);
 		if (data.fd.fd < 0)
 			ret = data.fd.fd;
 		break;
@@ -1964,7 +1957,7 @@ static long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		}
 	}
 	if (cleanup_handle)
-		ion_handle_put(client,cleanup_handle);
+		ion_handle_put(cleanup_handle);
 	return ret;
 }
 
@@ -2031,6 +2024,7 @@ static int ion_debug_heap_show(struct seq_file *s, void *unused)
 	seq_printf(s, "%16.s %16.s %16.s\n", "client", "pid", "size");
 	seq_puts(s, "----------------------------------------------------\n");
 
+	down_read(&dev->lock);
 	for (n = rb_first(&dev->clients); n; n = rb_next(n)) {
 		struct ion_client *client = rb_entry(n, struct ion_client,
 						     node);
@@ -2079,6 +2073,7 @@ static int ion_debug_heap_show(struct seq_file *s, void *unused)
 	if (heap->debug_show)
 		heap->debug_show(heap, s, unused);
 
+	up_read(&dev->lock);
 	return 0;
 }
 
@@ -2469,22 +2464,22 @@ static void ion_debug_event_show_one(struct seq_file *s,
 	case ION_EVENT_TYPE_ALLOC:
 		{
 		struct ion_event_alloc *data = &log->data.alloc;
-		seq_printf(s, "%8s  %p  %18s  %11zd  ", "alloc",
-				data->id, data->heap->name, data->size);
+		seq_printf(s, "%8s  %pK  %18s  %11zd  ", "alloc",
+				data->id, data->heapname, data->size);
 		break;
 		}
 	case ION_EVENT_TYPE_FREE:
 		{
 		struct ion_event_free *data = &log->data.free;
-		seq_printf(s, "%8s  %p  %18s  %11zd  ", "free",
-				data->id, data->heap->name, data->size);
+		seq_printf(s, "%8s  %pK  %18s  %11zd  ", "free",
+				data->id, data->heapname, data->size);
 		break;
 		}
 	case ION_EVENT_TYPE_MMAP:
 		{
 		struct ion_event_mmap *data = &log->data.mmap;
-		seq_printf(s, "%8s  %p  %18s  %11zd  ", "mmap",
-				data->id, data->heap->name, data->size);
+		seq_printf(s, "%8s  %pK  %18s  %11zd  ", "mmap",
+				data->id, data->heapname, data->size);
 		break;
 		}
 	case ION_EVENT_TYPE_SHRINK:
@@ -2498,8 +2493,8 @@ static void ion_debug_event_show_one(struct seq_file *s,
 	case ION_EVENT_TYPE_CLEAR:
 		{
 		struct ion_event_clear *data = &log->data.clear;
-		seq_printf(s, "%8s  %p  %18s  %11zd  ", "clear",
-				data->id, data->heap->name, data->size);
+		seq_printf(s, "%8s  %pK  %18s  %11zd  ", "clear",
+				data->id, data->heapname, data->size);
 		break;
 		}
 	}
@@ -2683,7 +2678,7 @@ void __init ion_reserve(struct ion_platform_data *data)
 }
 
 static struct ion_iovm_map *ion_buffer_iova_create(struct ion_buffer *buffer,
-			struct device *dev, enum dma_data_direction dir, int id)
+		struct device *dev, enum dma_data_direction dir, int iommu_prot)
 {
 	/* Must be called under buffer->lock held */
 	struct ion_iovm_map *iovm_map;
@@ -2697,7 +2692,8 @@ static struct ion_iovm_map *ion_buffer_iova_create(struct ion_buffer *buffer,
 	}
 
 	iovm_map->iova = iovmm_map(dev, buffer->sg_table->sgl,
-					0, buffer->size, dir, id);
+					0, buffer->size, dir,
+					iommu_prot);
 
 	if (iovm_map->iova == (dma_addr_t)-ENOSYS) {
 		size_t len;
@@ -2720,20 +2716,20 @@ static struct ion_iovm_map *ion_buffer_iova_create(struct ion_buffer *buffer,
 		return ERR_PTR(ret);
 	}
 
-	iovm_map->region_id = id;
 	iovm_map->dev = dev;
 	iovm_map->domain = get_domain_from_dev(dev);
 	iovm_map->map_cnt = 1;
 
-	pr_debug("%s: new map added for dev %s, iova %pa, id %d\n", __func__,
-			dev_name(dev), &iovm_map->iova, id);
+	pr_debug("%s: new map added for dev %s, iova %pa\n", __func__,
+			dev_name(dev), &iovm_map->iova);
 
 	return iovm_map;
 }
 
 dma_addr_t ion_iovmm_map(struct dma_buf_attachment *attachment,
 			 off_t offset, size_t size,
-			 enum dma_data_direction direction, int id)
+			 enum dma_data_direction direction,
+			 int iommu_prot)
 {
 	struct dma_buf *dmabuf = attachment->dmabuf;
 	struct ion_buffer *buffer = dmabuf->priv;
@@ -2750,19 +2746,18 @@ dma_addr_t ion_iovmm_map(struct dma_buf_attachment *attachment,
 
 	mutex_lock(&buffer->lock);
 	list_for_each_entry(iovm_map, &buffer->iovas, list) {
-		if ((domain == iovm_map->domain) &&
-				(id == iovm_map->region_id)) {
-			pr_debug("%s: reusable map found for dev %s, "
-					"domain %p, id %d\n", __func__,
-					dev_name(iovm_map->dev),
-					iovm_map->domain, id);
+		if (domain == iovm_map->domain) {
+			pr_debug("%s: reusable map found: dev %s, domain %p\n",
+				__func__, dev_name(iovm_map->dev),
+				iovm_map->domain);
 			iovm_map->map_cnt++;
 			mutex_unlock(&buffer->lock);
 			return iovm_map->iova;
 		}
 	}
 
-	iovm_map = ion_buffer_iova_create(buffer, attachment->dev, direction, id);
+	iovm_map = ion_buffer_iova_create(buffer, attachment->dev,
+						direction, iommu_prot);
 	if (IS_ERR(iovm_map)) {
 		mutex_unlock(&buffer->lock);
 		return PTR_ERR(iovm_map);
@@ -2801,11 +2796,9 @@ void ion_iovmm_unmap(struct dma_buf_attachment *attachment, dma_addr_t iova)
 				this_map = iovm_map;
 			} else {
 				found = true;
-				pr_debug("%s: found new map %pa for dev %s "
-						"in region %d\n", __func__,
-						&iovm_map->iova,
-						dev_name(iovm_map->dev),
-						iovm_map->region_id);
+				pr_debug("%s: found new map %pa for dev %s.\n",
+					__func__, &iovm_map->iova,
+					dev_name(iovm_map->dev));
 			}
 		}
 	}
@@ -2814,9 +2807,8 @@ void ion_iovmm_unmap(struct dma_buf_attachment *attachment, dma_addr_t iova)
 		pr_warn("%s: IOVA %pa is not found for %s\n",
 			__func__, &iova, dev_name(dev));
 	} else if (found && !this_map->map_cnt) {
-		pr_debug("%s: unmap previous %pa for dev %s in region %d\n",
-			__func__, &this_map->iova, dev_name(this_map->dev),
-			this_map->region_id);
+		pr_debug("%s: unmap previous %pa for dev %s\n",
+			__func__, &this_map->iova, dev_name(this_map->dev));
 		iovmm_unmap(this_map->dev, this_map->iova);
 		list_del(&this_map->list);
 		kfree(this_map);

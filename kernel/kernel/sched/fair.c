@@ -29,6 +29,7 @@
 #include <linux/mempolicy.h>
 #include <linux/migrate.h>
 #include <linux/task_work.h>
+#include <linux/of.h>
 
 #include <trace/events/sched.h>
 #ifdef CONFIG_HMP_VARIABLE_SCALE
@@ -1228,9 +1229,17 @@ struct hmp_global_attr {
 };
 
 #ifdef CONFIG_HMP_FREQUENCY_INVARIANT_SCALE
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+#define HMP_DATA_SYSFS_MAX 20
+#else
 #define HMP_DATA_SYSFS_MAX 14
+#endif
+#else
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+#define HMP_DATA_SYSFS_MAX 19
 #else
 #define HMP_DATA_SYSFS_MAX 13
+#endif
 #endif
 
 struct hmp_data_struct {
@@ -1503,7 +1512,7 @@ static inline void __update_tg_runnable_avg(struct sched_avg *sa,
 	long contrib, usage_contrib;
 
 	/* The fraction of a cpu used by this cfs_rq */
-	contrib = div_u64(sa->runnable_avg_sum << NICE_0_SHIFT,
+	contrib = div_u64((u64)sa->runnable_avg_sum << NICE_0_SHIFT,
 			  sa->runnable_avg_period + 1);
 	contrib -= cfs_rq->tg_runnable_contrib;
 
@@ -1588,6 +1597,37 @@ unsigned int hmp_down_threshold = 214;
 
 unsigned int hmp_semiboost_up_threshold = 400;
 unsigned int hmp_semiboost_down_threshold = 150;
+
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+#include <linux/pm_qos.h>
+#include <linux/irq_work.h>
+static void hmp_do_dwcompensation(int cpu, unsigned long load);
+static void hmp_dwcompensation_update_thr(void);
+
+typedef enum {
+	DWCOM_LV_HIGH,
+	DWCOM_LV_MID,
+	DWCOM_LV_LOW,
+	DWCOM_LV_END,
+} dwcomp_level;
+
+struct dwcom_dat {
+	struct pm_qos_request pm_qos;
+	int freq;
+	int threshold;
+};
+
+static struct {
+	struct workqueue_struct *workqueue;
+	struct work_struct work;
+	struct irq_work irq_work;
+	struct dwcom_dat data[DWCOM_LV_END];
+	int enabled;
+	int timeout;
+	int threshold;
+	unsigned int last_lv;
+} hmp_dwcompensation;
+#endif
 
 /*
  * Needed to determine heaviest tasks etc.
@@ -1902,19 +1942,6 @@ static void check_spread(struct cfs_rq *cfs_rq, struct sched_entity *se)
 #endif
 }
 
-static unsigned int Lgentle_fair_sleepers = 0;
-static unsigned int Larch_power = 1;
-
-void relay_gfs(unsigned int gfs)
-{
-	Lgentle_fair_sleepers = gfs;
-}
-
-void relay_ap(unsigned int ap)
-{
-	Larch_power = ap;
-}
-
 static void
 place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
 {
@@ -1937,7 +1964,7 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
 		 * Halve their sleep time's effect, to allow
 		 * for a gentler effect of sleepers:
 		 */
-		if (Lgentle_fair_sleepers)
+		if (sched_feat(GENTLE_FAIR_SLEEPERS))
 			thresh >>= 1;
 
 		vruntime -= thresh;
@@ -2265,13 +2292,14 @@ static inline bool cfs_bandwidth_used(void)
 	return static_key_false(&__cfs_bandwidth_used);
 }
 
-void account_cfs_bandwidth_used(int enabled, int was_enabled)
+void cfs_bandwidth_usage_inc(void)
 {
-	/* only need to count groups transitioning between enabled/!enabled */
-	if (enabled && !was_enabled)
-		static_key_slow_inc(&__cfs_bandwidth_used);
-	else if (!enabled && was_enabled)
-		static_key_slow_dec(&__cfs_bandwidth_used);
+	static_key_slow_inc(&__cfs_bandwidth_used);
+}
+
+void cfs_bandwidth_usage_dec(void)
+{
+	static_key_slow_dec(&__cfs_bandwidth_used);
 }
 #else /* HAVE_JUMP_LABEL */
 static bool cfs_bandwidth_used(void)
@@ -2279,7 +2307,8 @@ static bool cfs_bandwidth_used(void)
 	return true;
 }
 
-void account_cfs_bandwidth_used(int enabled, int was_enabled) {}
+void cfs_bandwidth_usage_inc(void) {}
+void cfs_bandwidth_usage_dec(void) {}
 #endif /* HAVE_JUMP_LABEL */
 
 /*
@@ -2531,6 +2560,8 @@ static void throttle_cfs_rq(struct cfs_rq *cfs_rq)
 	cfs_rq->throttled_clock = rq->clock;
 	raw_spin_lock(&cfs_b->lock);
 	list_add_tail_rcu(&cfs_rq->throttled_list, &cfs_b->throttled_cfs_rq);
+	if (!cfs_b->timer_active)
+		__start_cfs_bandwidth(cfs_b);
 	raw_spin_unlock(&cfs_b->lock);
 }
 
@@ -2642,6 +2673,13 @@ static int do_sched_cfs_period_timer(struct cfs_bandwidth *cfs_b, int overrun)
 	if (idle)
 		goto out_unlock;
 
+	/*
+	 * if we have relooped after returning idle once, we need to update our
+	 * status as actually running, so that other cpus doing
+	 * __start_cfs_bandwidth will stop trying to cancel us.
+	 */
+	cfs_b->timer_active = 1;
+
 	__refill_cfs_bandwidth_runtime(cfs_b);
 
 	if (!throttled) {
@@ -2702,7 +2740,13 @@ static const u64 min_bandwidth_expiration = 2 * NSEC_PER_MSEC;
 /* how long we wait to gather additional slack before distributing */
 static const u64 cfs_bandwidth_slack_period = 5 * NSEC_PER_MSEC;
 
-/* are we near the end of the current quota period? */
+/*
+ * Are we near the end of the current quota period?
+ *
+ * Requires cfs_b->lock for hrtimer_expires_remaining to be safe against the
+ * hrtimer base being cleared by __hrtimer_start_range_ns. In the case of
+ * migrate_hrtimers, base is never cleared, so we are fine.
+ */
 static int runtime_refresh_within(struct cfs_bandwidth *cfs_b, u64 min_expire)
 {
 	struct hrtimer *refresh_timer = &cfs_b->period_timer;
@@ -2778,10 +2822,12 @@ static void do_sched_cfs_slack_timer(struct cfs_bandwidth *cfs_b)
 	u64 expires;
 
 	/* confirm we're still not at a refresh boundary */
-	if (runtime_refresh_within(cfs_b, min_bandwidth_expiration))
-		return;
-
 	raw_spin_lock(&cfs_b->lock);
+	if (runtime_refresh_within(cfs_b, min_bandwidth_expiration)) {
+		raw_spin_unlock(&cfs_b->lock);
+		return;
+	}
+
 	if (cfs_b->quota != RUNTIME_INF && cfs_b->runtime > slice) {
 		runtime = cfs_b->runtime;
 		cfs_b->runtime = 0;
@@ -2906,11 +2952,11 @@ void __start_cfs_bandwidth(struct cfs_bandwidth *cfs_b)
 	 * (timer_active==0 becomes visible before the hrtimer call-back
 	 * terminates).  In either case we ensure that it's re-programmed
 	 */
-	while (unlikely(hrtimer_active(&cfs_b->period_timer))) {
+	while (unlikely(hrtimer_active(&cfs_b->period_timer)) &&
+	       hrtimer_try_to_cancel(&cfs_b->period_timer) < 0) {
+		/* bounce the lock to allow do_sched_cfs_period_timer to run */
 		raw_spin_unlock(&cfs_b->lock);
-		/* ensure cfs_b->lock is available while we wait */
-		hrtimer_cancel(&cfs_b->period_timer);
-
+		cpu_relax();
 		raw_spin_lock(&cfs_b->lock);
 		/* if someone else restarted the timer then we're done */
 		if (cfs_b->timer_active)
@@ -3987,12 +4033,24 @@ static int hmp_semiboost_up_threshold_from_sysfs(int value)
 
 static int hmp_down_threshold_from_sysfs(int value)
 {
-	if ((value > 1024) || (value < 0))
-		return -EINVAL;
+	unsigned long flags;
+	int ret = 0;
 
-	hmp_down_threshold = value;
+	raw_spin_lock_irqsave(&hmp_sysfs_lock, flags);
+	
+	if ((value > 1024) || (value < 0)) {
+		ret = -EINVAL;
+	} else {
+		hmp_down_threshold = value;
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+		hmp_dwcompensation.threshold = hmp_down_threshold / 2;
+		hmp_dwcompensation_update_thr();
+#endif
+	}
 
-	return 0;
+	raw_spin_unlock_irqrestore(&hmp_sysfs_lock, flags);
+
+	return ret;
 }
 
 static int hmp_semiboost_down_threshold_from_sysfs(int value)
@@ -4127,6 +4185,107 @@ static int hmp_aggressive_yield_from_sysfs(int value)
 
 	return ret;
 }
+
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+static int hmp_dwcompensation_enabled_sysfs(int value)
+{
+	int lv;
+
+	if (value > 0) {
+		hmp_dwcompensation.enabled = 1;
+		pr_info("hmp_dwcompensation is enabled\n");
+	} else {
+		hmp_dwcompensation.enabled = 0;
+		for (lv = 0; lv < DWCOM_LV_END; lv++)
+			pm_qos_update_request(&hmp_dwcompensation.data[lv].pm_qos, 0);
+
+		pr_info("hmp_dwcompensation is disabled\n");
+	}
+
+	return 0;
+}
+
+static int hmp_dwcompensation_timeout_sysfs(int value)
+{
+	int lv;
+
+	if (value > 0) {
+		hmp_dwcompensation.timeout = value;
+	} else {
+		hmp_dwcompensation.timeout = 0;
+		hmp_dwcompensation.enabled = 0;
+
+		for (lv = 0; lv < DWCOM_LV_END; lv++)
+			pm_qos_update_request(&hmp_dwcompensation.data[lv].pm_qos, 0);
+
+		pr_info("hmp_dwcompensation is disabled\n");
+	}
+
+	return 0;
+}
+
+static int hmp_dwcompensation_high_freq_sysfs(int value)
+{
+	int ret = 0;
+
+	if (value >= 0) {
+		hmp_dwcompensation.data[DWCOM_LV_HIGH].freq = value;
+	} else {
+		pr_info("enter invalid value\n");
+		ret = -EINVAL;
+	}
+
+	return ret;
+}
+
+static int hmp_dwcompensation_mid_freq_sysfs(int value)
+{
+	int ret = 0;
+
+	if (value >= 0) {
+		hmp_dwcompensation.data[DWCOM_LV_MID].freq = value;
+	} else {
+		pr_info("enter invalid value\n");
+		ret = -EINVAL;
+	}
+
+	return ret;
+}
+
+static int hmp_dwcompensation_low_freq_sysfs(int value)
+{
+	int ret = 0;
+
+	if (value >= 0) {
+		hmp_dwcompensation.data[DWCOM_LV_LOW].freq = value;
+	} else {
+		pr_info("enter invalid value\n");
+		ret = -EINVAL;
+	}
+
+	return ret;
+}
+
+static int hmp_dwcompensation_threshold_sysfs(int value)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	raw_spin_lock_irqsave(&hmp_sysfs_lock, flags);
+
+	if (value > 0 && value < 1024 && value < hmp_down_threshold) {
+		hmp_dwcompensation.threshold = value;
+		hmp_dwcompensation_update_thr();
+	} else {
+		pr_info("enter invalid value\n");
+		ret = -EINVAL;
+	}
+
+	raw_spin_unlock_irqrestore(&hmp_sysfs_lock, flags);
+
+	return ret;
+}
+#endif
 
 int set_hmp_boost(int enable)
 {
@@ -4284,7 +4443,37 @@ static int hmp_attr_init(void)
 		&hmp_aggressive_yield,
 		NULL,
 		hmp_aggressive_yield_from_sysfs);
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+	hmp_attr_add("down_compensation_enabled",
+		&hmp_dwcompensation.enabled,
+		NULL,
+		hmp_dwcompensation_enabled_sysfs);
 
+	hmp_attr_add("down_compensation_timeout",
+		&hmp_dwcompensation.timeout,
+		NULL,
+		hmp_dwcompensation_timeout_sysfs);
+
+	hmp_attr_add("down_compensation_high_freq",
+		&hmp_dwcompensation.data[DWCOM_LV_HIGH].freq,
+		NULL,
+		hmp_dwcompensation_high_freq_sysfs);
+
+	hmp_attr_add("down_compensation_mid_freq",
+		&hmp_dwcompensation.data[DWCOM_LV_MID].freq,
+		NULL,
+		hmp_dwcompensation_mid_freq_sysfs);
+
+	hmp_attr_add("down_compensation_low_freq",
+		&hmp_dwcompensation.data[DWCOM_LV_LOW].freq,
+		NULL,
+		hmp_dwcompensation_low_freq_sysfs);
+
+	hmp_attr_add("down_compensation_threshold",
+		&hmp_dwcompensation.threshold,
+		NULL,
+		hmp_dwcompensation_threshold_sysfs);
+#endif
 #ifdef CONFIG_HMP_FREQUENCY_INVARIANT_SCALE
 	/* default frequency-invariant scaling ON */
 	hmp_data.freqinvar_load_scale_enabled = 1;
@@ -4538,6 +4727,18 @@ unlock:
 		 */
 		if (new_cpu < NR_CPUS && new_cpu != prev_cpu) {
 			hmp_next_down_delay(&p->se, new_cpu);
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+			/*
+			 * if load_avg_ratio is higher than hmp_dwcompensation.threshold,
+			 * request pm_qos to slower domain for performance compensation
+			 */
+			if (hmp_dwcompensation.enabled &&
+				p->se.avg.load_avg_ratio >= hmp_dwcompensation.threshold) {
+				hmp_do_dwcompensation(new_cpu, p->se.avg.load_avg_ratio);
+				trace_sched_hmp_migrate_compensation(p, new_cpu,
+					HMP_MIGRATE_WAKEUP, p->se.avg.load_avg_ratio);
+			}
+#endif
 			trace_sched_hmp_migrate(p, new_cpu, HMP_MIGRATE_WAKEUP);
 			return new_cpu;
 		}
@@ -5485,7 +5686,7 @@ static void update_cpu_power(struct sched_domain *sd, int cpu)
 	struct sched_group *sdg = sd->groups;
 
 	if ((sd->flags & SD_SHARE_CPUPOWER) && weight > 1) {
-		if (Larch_power)
+		if (sched_feat(ARCH_POWER))
 			power *= arch_scale_smt_power(sd, cpu);
 		else
 			power *= default_scale_smt_power(sd, cpu);
@@ -5495,7 +5696,7 @@ static void update_cpu_power(struct sched_domain *sd, int cpu)
 
 	sdg->sgp->power_orig = power;
 
-	if (Larch_power)
+	if (sched_feat(ARCH_POWER))
 		power *= arch_scale_freq_power(sd, cpu);
 	else
 		power *= default_scale_freq_power(sd, cpu);
@@ -6436,6 +6637,7 @@ void idle_balance(int this_cpu, struct rq *this_rq)
 			continue;
 
 		if (sd->flags & SD_BALANCE_NEWIDLE) {
+			/* If we've pulled tasks over stop searching: */
 			pulled_task = load_balance(this_cpu, this_rq,
 						   sd, CPU_NEWLY_IDLE, &balance);
 		}
@@ -6443,11 +6645,11 @@ void idle_balance(int this_cpu, struct rq *this_rq)
 		interval = msecs_to_jiffies(sd->balance_interval);
 		if (time_after(next_balance, sd->last_balance + interval))
 			next_balance = sd->last_balance + interval;
-			/*
-			* Stop searching for tasks to pull if there are
-			* now runnable tasks on this rq.
-			*/
- 			if (pulled_task || this_rq->nr_running > 0) {
+		/*
+		* Stop searching for tasks to pull if there are
+		* now runnable tasks on this rq.
+		*/
+		if (pulled_task || this_rq->nr_running > 0) {
 			this_rq->idle_stamp = 0;
 			break;
 		}
@@ -7070,9 +7272,9 @@ static int move_specific_task(struct lb_env *env, struct task_struct *pm)
 	struct task_struct *p, *n;
 
 	list_for_each_entry_safe(p, n, &env->src_rq->cfs_tasks, se.group_node) {
-	if (throttled_lb_pair(task_group(p), env->src_rq->cpu,
-				env->dst_cpu))
-		continue;
+		if (throttled_lb_pair(task_group(p), env->src_rq->cpu,
+					env->dst_cpu))
+			continue;
 
 		if (!hmp_can_migrate_task(p, env))
 			continue;
@@ -7082,10 +7284,10 @@ static int move_specific_task(struct lb_env *env, struct task_struct *pm)
 
 		move_task(p, env);
 		/*
-		 * Right now, this is only the third place move_task()
-		 * is called, so we can safely collect move_task()
-		 * stats here rather than inside move_task().
-		 */
+			* Right now, this is only the third place move_task()
+			* is called, so we can safely collect move_task()
+			* stats here rather than inside move_task().
+			*/
 		schedstat_inc(env->sd, lb_gained[env->idle]);
 		return 1;
 	}
@@ -8159,12 +8361,150 @@ core_initcall(register_sched_cpufreq_notifier);
 
 #endif /* CONFIG_HMP_FREQUENCY_INVARIANT_SCALE */
 
-#ifdef BOOT_BOOST_DURATION
-static int __init hmp_boot_boost(void)
+#if defined(CONFIG_SCHED_HMP)
+static int __init hmp_param_init(void)
 {
+#if defined(CONFIG_OF)
+	struct device_node *hmp_param_node;
+	unsigned int duration = 0;
+
+	hmp_param_node = of_find_node_by_path("/cpus/hmp");
+	if (!hmp_param_node) {
+		pr_warn("%s hmp node is not exist!\n",__func__);
+		return -ENOENT;
+	}
+
+	if (of_property_read_u32(hmp_param_node,
+				"up_threshold", &hmp_up_threshold))
+		pr_warn("%s missing up_threshold property\n",__func__);
+
+	if (of_property_read_u32(hmp_param_node,
+				"down_threshold", &hmp_down_threshold))
+		pr_warn("%s missing down_threshold property\n",__func__);
+
+	if (!of_property_read_u32(hmp_param_node,
+				"bootboost-duration-us", &duration)) {
+		hmp_boostpulse_endtime = ktime_to_us(ktime_get()) + duration;
+		pr_info("hmp_boostpulse_endtime is set(%llu)\n",hmp_boostpulse_endtime);
+	}
+
+	if (of_property_read_u32(hmp_param_node,
+			"semiboost_up_threshold",&hmp_semiboost_up_threshold))
+		pr_warn("%s missing semiboost_up_threshold property\n",__func__);
+
+	if (of_property_read_u32(hmp_param_node,
+			"semiboost_down_threshold", &hmp_semiboost_down_threshold))
+		pr_warn("%s missing semiboost_down_threshold property\n",__func__);
+#else
 	hmp_boostpulse_endtime = ktime_to_us(ktime_get()) + BOOT_BOOST_DURATION;
+#endif
+	return 0;
+}
+pure_initcall(hmp_param_init);
+#endif
+
+#ifdef CONFIG_SCHED_HMP_DOWN_MIGRATION_COMPENSATION
+static void hmp_dwcompensation_irq_work(struct irq_work *irq_work)
+{
+	queue_work(hmp_dwcompensation.workqueue, &hmp_dwcompensation.work);
+}
+
+static void hmp_dwcompensation_work(struct work_struct *work)
+{
+	int lv = hmp_dwcompensation.last_lv;
+
+	hmp_dwcompensation.last_lv = DWCOM_LV_LOW;
+
+	pm_qos_update_request_timeout(&hmp_dwcompensation.data[lv].pm_qos,
+			hmp_dwcompensation.data[lv].freq,
+			hmp_dwcompensation.timeout * USEC_PER_MSEC);
+}
+
+static void hmp_do_dwcompensation(int cpu, unsigned long load)
+{
+	int lv;
+
+	/* find proper compensation level */
+	for (lv = 0; lv < DWCOM_LV_END; lv++)
+		if (load >= hmp_dwcompensation.data[lv].threshold)
+			break;
+
+	if (lv < hmp_dwcompensation.last_lv)
+		 hmp_dwcompensation.last_lv = lv;
+
+	irq_work_queue_on(&hmp_dwcompensation.irq_work, cpu);
+}
+
+static void hmp_dwcompensation_update_thr(void)
+{
+	int temp, lv;
+
+	temp = (hmp_down_threshold - hmp_dwcompensation.threshold) / DWCOM_LV_END;
+	for (lv = 0; lv < DWCOM_LV_END; lv++)
+		/* compensation range is divided fairly by compensation level */
+		hmp_dwcompensation.data[lv].threshold =
+			hmp_dwcompensation.threshold + (temp * (DWCOM_LV_END - lv - 1));
+}
+
+static int __init hmp_dwcompensation_init(void)
+{
+	struct device_node *hmp_param_node;
+	int lv;
+
+	hmp_dwcompensation.enabled = 0;
+
+	hmp_param_node = of_find_node_by_path("/cpus/hmp");
+	if (!hmp_param_node) {
+		pr_warn("%s hmp node is not exist!\n",__func__);
+		return -ENOENT;
+	}
+
+	if (of_property_read_u32(hmp_param_node, "down_compensation_timeout",
+					&hmp_dwcompensation.timeout))
+		pr_warn("%s missing hmp dwcompensation_timeout property\n",__func__);
+
+	if (of_property_read_u32(hmp_param_node, "down_compensation_high_freq",
+					&hmp_dwcompensation.data[DWCOM_LV_HIGH].freq))
+		pr_warn("%s missing hmp dwcompensation_high_freq property\n",__func__);
+
+	if (of_property_read_u32(hmp_param_node, "down_compensation_mid_freq",
+					&hmp_dwcompensation.data[DWCOM_LV_MID].freq))
+		pr_warn("%s missing hmp dwcompensation_mid_freq property\n",__func__);
+
+	if (of_property_read_u32(hmp_param_node, "down_compensation_low_freq",
+					&hmp_dwcompensation.data[DWCOM_LV_LOW].freq))
+		pr_warn("%s missing hmp dwcompensation_low_freq property\n",__func__);
+
+	/*
+	 * calculate threshold. base threshold is half of down threshold
+	 * because load is decayed about 1/2 for 32ms.
+	 */
+	hmp_dwcompensation.threshold = hmp_down_threshold / 2;
+	hmp_dwcompensation_update_thr();
+
+	for (lv = 0; lv < DWCOM_LV_END; lv++)
+		pm_qos_add_request(&hmp_dwcompensation.data[lv].pm_qos,
+						PM_QOS_CLUSTER0_FREQ_MIN, 0);
+
+	init_irq_work(&hmp_dwcompensation.irq_work, hmp_dwcompensation_irq_work);
+	INIT_WORK(&hmp_dwcompensation.work, hmp_dwcompensation_work);
+	hmp_dwcompensation.workqueue = alloc_workqueue("%s", WQ_HIGHPRI | WQ_UNBOUND |\
+					WQ_MEM_RECLAIM | WQ_FREEZABLE,
+					1, "hmp_down_compensation_workq");
+
+	/* print hmp down-migration compensation information */
+	pr_info("HMP: down-migration compensation initialized \n");
+	pr_info("HMP: dwcompensation: base threshold:%d, timeout: %d \n",
+			hmp_dwcompensation.threshold, hmp_dwcompensation.timeout);
+	for (lv = 0; lv < DWCOM_LV_END; lv++)
+		pr_info("HMP: dwcompensation: lv:%d, freq: %d, threshold: %d \n",
+					lv, hmp_dwcompensation.data[lv].freq,
+					hmp_dwcompensation.data[lv].threshold);
+
+	hmp_dwcompensation.last_lv = DWCOM_LV_LOW;
+	hmp_dwcompensation.enabled = 1;
 
 	return 0;
 }
-pure_initcall(hmp_boot_boost);
-#endif
+late_initcall(hmp_dwcompensation_init);
+#endif	/* CONFIG_HMP_DOWN_MIGRATION_COMPENSATOIN */

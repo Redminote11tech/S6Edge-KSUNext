@@ -15,7 +15,7 @@
 /* This file is part of ehci-hcd.c */
 
 #ifdef CONFIG_MDM_HSIC_PM
-#include <mach/bts.h>
+#include <soc/samsung/bts.h>
 #endif
 
 /*-------------------------------------------------------------------------*/
@@ -345,7 +345,6 @@ static void ehci_iaa_watchdog(struct ehci_hcd *ehci)
 	watchdog_count++;
 	if (watchdog_count == 10) {
 		watchdog_count = 0;
-		print_all_registers();
 		print_gic_registers();
 	}
 #endif

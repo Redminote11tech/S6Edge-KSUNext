@@ -31,83 +31,118 @@ enum idle_state {
 	IDLE_LPM,
 };
 
+/***************************************************************************
+ *                             Helper function                             *
+ ***************************************************************************/
+static void prepare_idle(unsigned int cpuid)
+{
+	cpu_pm_enter();
+}
+
+static void post_idle(unsigned int cpuid)
+{
+	cpu_pm_exit();
+}
+
+static bool nonboot_cpus_working(void)
+{
+	return (num_online_cpus() > 1);
+}
+
 static bool idle_c2_disabled(struct cpuidle_driver *drv)
 {
 	return drv->states[IDLE_C2].disabled;
 }
 
-static int find_next_state(struct cpuidle_device *dev,
-			   struct cpuidle_driver *drv)
+static int find_available_low_state(struct cpuidle_device *dev,
+				struct cpuidle_driver *drv, unsigned int index)
 {
-	int index;
-
-	/* Search starts from the deepest idle state */
-	for (index = IDLE_CPD; index >= IDLE_C2; index--) {
+	while (--index > 0) {
 		struct cpuidle_state *s = &drv->states[index];
-		struct cpuidle_state_usage *u = &dev->states_usage[index];
+		struct cpuidle_state_usage *su = &dev->states_usage[index];
 
-		if (s->disabled || u->disable)
+		if (s->disabled || su->disable)
 			continue;
-
-		return index;
+		else
+			return index;
 	}
 
 	return IDLE_C1;
 }
 
+/***************************************************************************
+ *                           Cpuidle state handler                         *
+ ***************************************************************************/
 static int exynos_enter_idle(struct cpuidle_device *dev,
-			     struct cpuidle_driver *drv, int index)
+				struct cpuidle_driver *drv, int index)
 {
+	cpuidle_profile_start_no_substate(dev->cpu, index);
+
 	cpu_do_idle();
+
+	cpuidle_profile_finish_no_earlywakeup(dev->cpu);
 
 	return index;
 }
 
 static int exynos_enter_c2(struct cpuidle_device *dev,
-			   struct cpuidle_driver *drv, int index)
+				struct cpuidle_driver *drv, int index)
 {
 	int cpu = dev->cpu, ret, target_index;
 	unsigned int target_residency = drv->states[index].target_residency;
 
-	cpu_pm_enter();
+	prepare_idle(dev->cpu);
 
 	target_index = determine_cpd(index, IDLE_C2, cpu, target_residency);
+
+	cpuidle_profile_start(dev->cpu, index, entry_index);
 
 	ret = cpu_suspend(target_index);
 	if (ret)
 		flush_tlb_all();
 
+	cpuidle_profile_finish(dev->cpu, ret);
+
 	wakeup_from_c2(cpu);
 
-	cpu_pm_exit();
+	post_idle(dev->cpu);
 
 	return target_index;
 }
 
 static int exynos_enter_lpm(struct cpuidle_device *dev,
-			    struct cpuidle_driver *drv, int index)
+				struct cpuidle_driver *drv, int index)
 {
 	int ret, mode;
 
 	mode = determine_lpm();
 
-	cpu_pm_enter();
+	prepare_idle(dev->cpu);
 
 	exynos_prepare_sys_powerdown(mode);
 
+	cpuidle_profile_start(dev->cpu, index, mode);
+
 	ret = cpu_suspend(index);
 
-	exynos_wakeup_sys_powerdown(mode, ret);
+	cpuidle_profile_finish(dev->cpu, ret);
 
-	cpu_pm_exit();
+	exynos_wakeup_sys_powerdown(mode, (bool)ret);
+
+	post_idle(dev->cpu);
 
 	return index;
 }
 
 static int exynos_enter_idle_state(struct cpuidle_device *dev,
-				   struct cpuidle_driver *drv, int index)
+				struct cpuidle_driver *drv, int index)
 {
 	int (*func)(struct cpuidle_device *, struct cpuidle_driver *, int);
+	ktime_t time_start, time_end;
+	int ret;
+
+	exynos_ss_cpuidle(index, 0, 0, ESS_FLAG_IN);
+	time_start = ktime_get();
 
 	switch (index) {
 	case IDLE_C1:
@@ -119,19 +154,29 @@ static int exynos_enter_idle_state(struct cpuidle_device *dev,
 					     : exynos_enter_c2;
 		break;
 	case IDLE_LPM:
-		if (num_online_cpus() > 1) {
-			index = find_next_state(dev, drv);
+		/*
+		 * In exynos, system can enter LPM when only boot core is running.
+		 * In other words, non-boot cores should be shutdown to enter LPM.
+		 */
+		if (nonboot_cpus_working()) {
+			index = find_available_low_state(dev, drv, index);
 			return exynos_enter_idle_state(dev, drv, index);
 		} else {
 			func = exynos_enter_lpm;
-			break;
 		}
+		break;
 	default:
-		pr_err("%s : invalid index: %d\n", __func__, index);
+		pr_err("%s : Invalid index: %d\n", __func__, index);
 		return -EINVAL;
 	}
 
-	return (*func)(dev, drv, index);
+	ret = (*func)(dev, drv, index);
+
+	time_end = ktime_get();
+	exynos_ss_cpuidle(index, entered_state,
+		(int)ktime_to_us(ktime_sub(time_end, time_start)), ESS_FLAG_OUT);
+
+	return ret;
 }
 
 static int exynos_cpuidle_pm_notifier(struct notifier_block *nb,
@@ -154,8 +199,11 @@ static struct notifier_block exynos_cpuidle_pm_nb = {
 	.notifier_call = exynos_cpuidle_pm_notifier,
 };
 
-static int exynos_cpuidle_reboot_notifier(struct notifier_block *nb,
-					  unsigned long event, void *unused)
+/***************************************************************************
+ *                            Define notifier call                         *
+ ***************************************************************************/
+static int exynos_cpuidle_reboot_notifier(struct notifier_block *this,
+				unsigned long event, void *_cmd)
 {
 	switch (event) {
 	case SYS_RESTART:

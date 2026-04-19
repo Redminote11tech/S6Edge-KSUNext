@@ -130,7 +130,7 @@ static int ion_carveout_heap_allocate(struct ion_heap *heap,
 	buffer->priv_virt = table;
 
 	if (buffer->flags & ION_FLAG_PROTECTED)
-		ion_secure_protect(heap);
+		ion_secure_protect(buffer);
 
 	return 0;
 
@@ -173,7 +173,7 @@ static void ion_carveout_heap_free(struct ion_buffer *buffer)
 		}
 #endif
 	} else {
-		ion_secure_unprotect(heap);
+		ion_secure_unprotect(buffer);
 	}
 	ion_carveout_free(heap, paddr, buffer->size);
 	sg_free_table(table);

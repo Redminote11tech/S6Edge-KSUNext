@@ -72,6 +72,11 @@
 #include <linux/input/mt.h>
 #include "fts_ts.h"
 
+#ifdef CONFIG_FB
+#include <linux/notifier.h>
+#include <linux/fb.h>
+#endif
+
 #ifdef CONFIG_TOUCHSCREEN_DOUBLETAP2WAKE
 #include <linux/input/doubletap2wake.h>
 #else
@@ -1086,7 +1091,6 @@ static unsigned char fts_event_handler_type_b(struct fts_ts_info *info,
 				input_sync(info->input_dev);
 				break;
 			}
-
 			if (info->board->support_sidegesture) {
 				unsigned char event_type = data[1 + EventNum * FTS_EVENT_SIZE];
 
@@ -2085,6 +2089,12 @@ static int fts_setup_drv_data(struct i2c_client *client)
 #ifdef CONFIG_BATTERY_SAMSUNG
 extern unsigned int lpcharge;
 #endif
+
+#ifdef CONFIG_FB
+static int fb_notifier_callback(struct notifier_block *self,
+	unsigned long event, void *data);
+#endif
+
 static int fts_probe(struct i2c_client *client, const struct i2c_device_id *idp)
 {
 	int retval;
@@ -2346,6 +2356,12 @@ static int fts_probe(struct i2c_client *client, const struct i2c_device_id *idp)
 #endif
 #endif
 
+#ifdef CONFIG_FB
+	info->fb_notif.notifier_call = fb_notifier_callback;
+	if (fb_register_client(&info->fb_notif))
+		pr_err("%s: could not create fb notifier\n", __func__);
+#endif
+
 	device_init_wakeup(&client->dev, true);
 
 	return 0;
@@ -2429,6 +2445,10 @@ static int fts_remove(struct i2c_client *client)
 	info->input_dev = NULL;
 
 	info->board->power(info, false);
+	
+#ifdef CONFIG_FB
+	fb_unregister_client(&info->fb_notif);
+#endif
 
 	pm_qos_remove_request(&info->pm_qos_req);
 
@@ -2846,7 +2866,13 @@ static int fts_stop_device(struct fts_ts_info *info)
 #endif
 
 	mutex_lock(&info->device_mutex);
-
+	
+#ifdef CONFIG_TOUCHSCREEN_DOUBLETAP2WAKE
+	if (dt2w_just_enabled()) {
+		info->lowpower_mode = true;
+		dt2w_set_just_enabled(false);
+	}
+#endif
 	if (info->touch_stopped) {
 		tsp_debug_err(true, &info->client->dev, "%s already power off\n", __func__);
 		goto out;
@@ -2877,12 +2903,12 @@ static int fts_stop_device(struct fts_ts_info *info)
 
 #ifdef FTS_SUPPORT_SIDE_GESTURE
 		if (info->board->support_sidegesture) {
-			fts_enable_feature(info, FTS_FEATURE_SIDE_GESTURE, true);
+			fts_enable_feature(info, FTS_FEATURE_SIDE_GUSTURE, true);
 			fts_delay(20);
 		}
 #endif
 		if (!dt2w_is_enabled())
-			fts_command(info, FTS_CMD_LOWPOWER_MODE); //FIXME
+			fts_command(info, FTS_CMD_LOWPOWER_MODE);
 
 		if (dt2w_is_enabled() || (!dt2w_is_enabled() && device_may_wakeup(&info->client->dev)))
 			enable_irq_wake(info->irq);
@@ -2970,7 +2996,7 @@ static int fts_start_device(struct fts_ts_info *info)
 
 		enable_irq(info->irq);
 
-		if (dt2w_is_enabled() || (!dt2w_is_enabled() && device_may_wakeup(&info->client->dev)))
+	if (dt2w_is_enabled() || (!dt2w_is_enabled() && device_may_wakeup(&info->client->dev)))
 			disable_irq_wake(info->irq);
 	} else {
 		if (info->board->power)
@@ -3033,6 +3059,37 @@ static void fts_shutdown(struct i2c_client *client)
 		 info->board->led_power(info, false);
 #endif
 }
+
+#ifdef CONFIG_FB
+static int fb_notifier_callback(struct notifier_block *self,
+				unsigned long event, void *data)
+{
+	struct fb_event *evdata = data;
+	struct fts_ts_info *tc_data = container_of(self, struct fts_ts_info, fb_notif);
+
+	if (evdata && evdata->data && event == FB_EVENT_BLANK) {
+		int *blank = evdata->data;
+		switch (*blank) {
+		case FB_BLANK_UNBLANK:
+		case FB_BLANK_NORMAL:
+		case FB_BLANK_VSYNC_SUSPEND:
+		case FB_BLANK_HSYNC_SUSPEND:
+		        fts_input_open(tc_data->input_dev);
+			break;
+		case FB_BLANK_POWERDOWN:
+				if(!dt2w_is_enabled()){
+		    		fts_input_close(tc_data->input_dev);
+					break;
+				}
+		default:
+			/* Don't handle what we don't understand */
+			break;
+		}
+	}
+
+	return 0;
+}
+#endif
 
 void fts_recovery_cx(struct fts_ts_info *info)
 {

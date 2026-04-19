@@ -297,12 +297,12 @@ enum fts_customer_feature {
 	FTS_FEATURE_ORIENTATION_GESTURE = 1,
 	FTS_FEATURE_STYLUS,
 	FTS_FEATURE_QUICK_SHORT_CAMERA_ACCESS,
-	FTS_FEATURE_SIDE_GESTURE,
+	FTS_FEATURE_SIDE_GUSTURE,
 	FTS_FEATURE_COVER_GLASS,
 	FTS_FEATURE_COVER_WALLET,
 	FTS_FEATURE_COVER_LED,
 	FTS_FEATURE_COVER_CLEAR_FLIP,
-	FTS_FEATURE_DUAL_SIDE_GESTURE,
+	FTS_FEATURE_DUAL_SIDE_GUSTURE,
 	FTS_FEATURE_CUSTOM_COVER_GLASS_ON,
 };
 
@@ -373,6 +373,7 @@ struct fts_ts_info {
 	unsigned char tsp_keystatus;
 	int touchkey_threshold;
 	struct device *fac_dev_tk;
+	bool touchkeys_enabled;
 #endif
 
 	int digital_rev;
@@ -445,6 +446,10 @@ struct fts_ts_info {
 #ifdef FTS_SUPPORT_STRINGLIB
 	int (*fts_read_from_string)(struct fts_ts_info *info, unsigned short *reg, unsigned char *data, int length);
 	int (*fts_write_to_string)(struct fts_ts_info *info, unsigned short *reg, unsigned char *data, int length);
+#endif
+
+#ifdef CONFIG_FB
+	struct notifier_block fb_notif;
 #endif
 };
 

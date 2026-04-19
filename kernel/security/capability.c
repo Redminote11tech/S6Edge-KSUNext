@@ -12,22 +12,54 @@
 
 #include <linux/security.h>
 
-static int cap_binder_set_context_mgr(struct task_struct *mgr)
+static int cap_bpf(int cmd, union bpf_attr *attr, unsigned int size)
 {
 	return 0;
 }
 
-static int cap_binder_transaction(struct task_struct *from, struct task_struct *to)
+static int cap_bpf_map(struct bpf_map *map, fmode_t fmode)
 {
 	return 0;
 }
 
-static int cap_binder_transfer_binder(struct task_struct *from, struct task_struct *to)
+static int cap_bpf_prog(struct bpf_prog *prog)
 {
 	return 0;
 }
 
-static int cap_binder_transfer_file(struct task_struct *from, struct task_struct *to, struct file *file)
+static int cap_bpf_map_alloc_security(struct bpf_map *map)
+{
+	return 0;
+}
+
+static void cap_bpf_map_free_security(struct bpf_map *map) {}
+
+static int cap_bpf_prog_alloc_security(struct bpf_prog_aux *aux)
+{
+	return 0;
+}
+
+static void cap_bpf_prog_free_security(struct bpf_prog_aux *aux) {}
+
+static int cap_binder_set_context_mgr(const struct cred *mgr)
+{
+	return 0;
+}
+
+static int cap_binder_transaction(const struct cred *from,
+				  const struct cred *to)
+{
+	return 0;
+}
+
+static int cap_binder_transfer_binder(const struct cred *from,
+				      const struct cred *to)
+{
+	return 0;
+}
+
+static int cap_binder_transfer_file(const struct cred *from,
+				    const struct cred *to, struct file *file)
 {
 	return 0;
 }
@@ -111,7 +143,10 @@ static int cap_sb_pivotroot(struct path *old_path, struct path *new_path)
 }
 
 static int cap_sb_set_mnt_opts(struct super_block *sb,
-			       struct security_mnt_opts *opts)
+			       struct security_mnt_opts *opts,
+			       unsigned long kern_flags,
+			       unsigned long *set_kern_flags)
+
 {
 	if (unlikely(opts->num_mnt_opts))
 		return -EOPNOTSUPP;
@@ -125,6 +160,13 @@ static int cap_sb_clone_mnt_opts(const struct super_block *oldsb,
 }
 
 static int cap_sb_parse_opts_str(char *options, struct security_mnt_opts *opts)
+{
+	return 0;
+}
+
+static int cap_dentry_init_security(struct dentry *dentry, int mode,
+					struct qstr *name, void **ctx,
+					u32 *ctxlen)
 {
 	return 0;
 }
@@ -767,7 +809,8 @@ static void cap_skb_owned_by(struct sk_buff *skb, struct sock *sk)
 
 #ifdef CONFIG_SECURITY_NETWORK_XFRM
 static int cap_xfrm_policy_alloc_security(struct xfrm_sec_ctx **ctxp,
-					  struct xfrm_user_sec_ctx *sec_ctx)
+					  struct xfrm_user_sec_ctx *sec_ctx,
+					  gfp_t gfp)
 {
 	return 0;
 }
@@ -787,9 +830,15 @@ static int cap_xfrm_policy_delete_security(struct xfrm_sec_ctx *ctx)
 	return 0;
 }
 
-static int cap_xfrm_state_alloc_security(struct xfrm_state *x,
-					 struct xfrm_user_sec_ctx *sec_ctx,
-					 u32 secid)
+static int cap_xfrm_state_alloc(struct xfrm_state *x,
+				struct xfrm_user_sec_ctx *sec_ctx)
+{
+	return 0;
+}
+
+static int cap_xfrm_state_alloc_acquire(struct xfrm_state *x,
+					struct xfrm_sec_ctx *polsec,
+					u32 secid)
 {
 	return 0;
 }
@@ -834,6 +883,11 @@ static int cap_setprocattr(struct task_struct *p, char *name, void *value,
 			   size_t size)
 {
 	return -EINVAL;
+}
+
+static int cap_ismaclabel(const char *name)
+{
+	return 0;
 }
 
 static int cap_secid_to_secctx(u32 secid, char **secdata, u32 *seclen)
@@ -923,6 +977,13 @@ static void cap_audit_rule_free(void *lsmrule)
 
 void __init security_fixup_ops(struct security_operations *ops)
 {
+	set_to_cap_if_null(ops, bpf);
+	set_to_cap_if_null(ops, bpf_map);
+	set_to_cap_if_null(ops, bpf_prog);
+	set_to_cap_if_null(ops, bpf_map_alloc_security);
+	set_to_cap_if_null(ops, bpf_map_free_security);
+	set_to_cap_if_null(ops, bpf_prog_alloc_security);
+	set_to_cap_if_null(ops, bpf_prog_free_security);
 	set_to_cap_if_null(ops, binder_set_context_mgr);
 	set_to_cap_if_null(ops, binder_transaction);
 	set_to_cap_if_null(ops, binder_transfer_binder);
@@ -955,6 +1016,7 @@ void __init security_fixup_ops(struct security_operations *ops)
 	set_to_cap_if_null(ops, sb_set_mnt_opts);
 	set_to_cap_if_null(ops, sb_clone_mnt_opts);
 	set_to_cap_if_null(ops, sb_parse_opts_str);
+	set_to_cap_if_null(ops, dentry_init_security);
 	set_to_cap_if_null(ops, inode_alloc_security);
 	set_to_cap_if_null(ops, inode_free_security);
 	set_to_cap_if_null(ops, inode_init_security);
@@ -1058,6 +1120,7 @@ void __init security_fixup_ops(struct security_operations *ops)
 	set_to_cap_if_null(ops, d_instantiate);
 	set_to_cap_if_null(ops, getprocattr);
 	set_to_cap_if_null(ops, setprocattr);
+	set_to_cap_if_null(ops, ismaclabel);
 	set_to_cap_if_null(ops, secid_to_secctx);
 	set_to_cap_if_null(ops, secctx_to_secid);
 	set_to_cap_if_null(ops, release_secctx);
@@ -1108,7 +1171,8 @@ void __init security_fixup_ops(struct security_operations *ops)
 	set_to_cap_if_null(ops, xfrm_policy_clone_security);
 	set_to_cap_if_null(ops, xfrm_policy_free_security);
 	set_to_cap_if_null(ops, xfrm_policy_delete_security);
-	set_to_cap_if_null(ops, xfrm_state_alloc_security);
+	set_to_cap_if_null(ops, xfrm_state_alloc);
+	set_to_cap_if_null(ops, xfrm_state_alloc_acquire);
 	set_to_cap_if_null(ops, xfrm_state_free_security);
 	set_to_cap_if_null(ops, xfrm_state_delete_security);
 	set_to_cap_if_null(ops, xfrm_policy_lookup);

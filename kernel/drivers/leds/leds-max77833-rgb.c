@@ -15,9 +15,6 @@
 #include <linux/interrupt.h>
 #include <linux/init.h>
 #include <linux/device.h>
-#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-#include <linux/sysfs_helpers.h>
-#endif
 #include <linux/platform_device.h>
 #include <linux/leds.h>
 #include <linux/err.h>
@@ -109,6 +106,13 @@ static u8 led_lowpower_mode = 0x0;
 
 static unsigned int octa_color = 0x0;
 
+#ifdef MAX77833_DEBUG
+	#define max77833_dbg(format, ...) \
+		info(format, ##__VA_ARGS__)
+#else
+	#define max77833_dbg(format, ...)
+#endif // MAX77705_DEBUG
+
 enum max77833_led_color {
 	WHITE,
 	RED,
@@ -134,26 +138,6 @@ struct max77833_rgb {
 	unsigned int delay_off_times_ms;
 };
 
-#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-static struct leds_control {
-    u8 	current_low;
-    u8 	current_high;
-    u16 	noti_ramp_control;
-    u16 	noti_ramp_up;
-    u16 	noti_ramp_down;
-    u16 	noti_delay_on;
-    u16 	noti_delay_off;
-} leds_control = {
-    .current_low = 5,
-    .current_high = 40,
-    .noti_ramp_control = 1,
-    .noti_ramp_up = 800,
-    .noti_ramp_down = 1000,
-    .noti_delay_on = 500,
-    .noti_delay_off = 5000,
-};
-#endif
-
 #if defined(CONFIG_LEDS_USE_ED28) && defined(CONFIG_SEC_FACTORY)
 extern bool jig_status;
 #endif
@@ -169,7 +153,7 @@ static int max77833_rgb_number(struct led_classdev *led_cdev,
 
 	for (i = 0; i < 4; i++) {
 		if (led_cdev == &max77833_rgb->led[i]) {
-			pr_info("leds-max77833-rgb: %s, %d\n", __func__, i);
+			max77833_dbg("leds-max77833-rgb: %s, %d\n", __func__, i);
 			return i;
 		}
 	}
@@ -224,7 +208,7 @@ static void max77833_rgb_set_state(struct led_classdev *led_cdev,
 	int n;
 	int ret;
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	ret = max77833_rgb_number(led_cdev, &max77833_rgb);
 
@@ -263,7 +247,7 @@ static void max77833_rgb_set_state(struct led_classdev *led_cdev,
 	}
 	max77833_rgb_set(led_cdev, brightness);
 
-	pr_info("leds-max77833-rgb: %s, led_num = %d, brightness = %d\n", __func__, ret, brightness);
+	max77833_dbg("leds-max77833-rgb: %s, led_num = %d, brightness = %d\n", __func__, ret, brightness);
 
 	ret = max77833_update_reg(max77833_rgb->i2c,
 			MAX77833_RGBLED_REG_LEDEN, led_state << (2*n), 0x3 << 2*n);
@@ -282,7 +266,7 @@ static unsigned int max77833_rgb_get(struct led_classdev *led_cdev)
 	int ret;
 	u8 value;
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	ret = max77833_rgb_number(led_cdev, &max77833_rgb);
 	if (IS_ERR_VALUE(ret)) {
@@ -321,7 +305,7 @@ static int max77833_rgb_ramp(struct device *dev, int ramp_up, int ramp_down)
 	int value;
 	int ret;
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	if (ramp_up <= 800) {
 		ramp_up /= 100;
@@ -355,7 +339,7 @@ static int max77833_rgb_blink(struct device *dev,
 	int value;
 	int ret = 0;
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	value = (LEDBLNK_ON(delay_on) << 4) | LEDBLNK_OFF(delay_off);
 	ret = max77833_write_reg(max77833_rgb->i2c,
@@ -385,7 +369,7 @@ static struct max77833_rgb_platform_data
 	char normal_po_cur[29] = "normal_powermode_current";
 	char low_po_cur[26] = "low_powermode_current";
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	pdata = devm_kzalloc(dev, sizeof(*pdata), GFP_KERNEL);
 	if (unlikely(pdata == NULL))
@@ -402,7 +386,7 @@ static struct max77833_rgb_platform_data
 		ret = of_property_read_string_index(np, "rgb-name", i,
 						(const char **)&pdata->name[i]);
 
-		pr_info("leds-max77833-rgb: %s, %s\n", __func__,pdata->name[i]);
+		max77833_dbg("leds-max77833-rgb: %s, %s\n", __func__,pdata->name[i]);
 
 		if (IS_ERR_VALUE(ret)) {
 			devm_kfree(dev, pdata);
@@ -411,14 +395,14 @@ static struct max77833_rgb_platform_data
 	}
 
 	/* get device_type value in dt */
-	ret = of_property_read_u32(np, "device_type", &temp);
+	ret = of_property_read_u32(np, "led_device_type", &temp);
 	if (IS_ERR_VALUE(ret)) {
-		pr_info("leds-max77833-rgb: %s, can't parsing device_type in dt\n", __func__);
+		max77833_dbg("leds-max77833-rgb: %s, can't parsing device_type in dt\n", __func__);
 	}
 	else {
 		device_type = (u8)temp;
 	}
-	pr_info("leds-max77833-rgb: %s, device_type = %x\n", __func__, device_type);
+	max77833_dbg("leds-max77833-rgb: %s, device_type = %x\n", __func__, device_type);
 
 	/* ZERO - ZERO don't use CL33 */
 	if(device_type == 0) {
@@ -493,51 +477,51 @@ static struct max77833_rgb_platform_data
 	/* get normal_powermode_current value in dt */
 	ret = of_property_read_u32(np, normal_po_cur, &temp);
 	if (IS_ERR_VALUE(ret)) {
-		pr_info("leds-max77833-rgb: %s, can't parsing normal_powermode_current in dt\n", __func__);
+		max77833_dbg("leds-max77833-rgb: %s, can't parsing normal_powermode_current in dt\n", __func__);
 	}
 	else {
 		normal_powermode_current = (u8)temp;
 	}
-	pr_info("leds-max77833-rgb: %s, normal_powermode_current = %x\n", __func__, normal_powermode_current);
+	max77833_dbg("leds-max77833-rgb: %s, normal_powermode_current = %x\n", __func__, normal_powermode_current);
 
 	/* get low_powermode_current value in dt */
 	ret = of_property_read_u32(np, low_po_cur, &temp);
 	if (IS_ERR_VALUE(ret)) {
-		pr_info("leds-max77833-rgb: %s, can't parsing low_powermode_current in dt\n", __func__);
+		max77833_dbg("leds-max77833-rgb: %s, can't parsing low_powermode_current in dt\n", __func__);
 	}
 	else
 		low_powermode_current = (u8)temp;
-	pr_info("leds-max77833-rgb: %s, low_powermode_current = %x\n", __func__, low_powermode_current);
+	max77833_dbg("leds-max77833-rgb: %s, low_powermode_current = %x\n", __func__, low_powermode_current);
 
 	/* get led red brightness ratio */
 	ret = of_property_read_u32(np, br_ratio_r, &temp);
 	if (IS_ERR_VALUE(ret)) {
-		pr_info("leds-max77833-rgb: %s, can't parsing brightness_ratio_r in dt\n", __func__);
+		max77833_dbg("leds-max77833-rgb: %s, can't parsing brightness_ratio_r in dt\n", __func__);
 	}
 	else {
 		brightness_ratio_r = (int)temp;
 	}
-	pr_info("leds-max77833-rgb: %s, brightness_ratio_r = %x\n", __func__, brightness_ratio_r);
+	max77833_dbg("leds-max77833-rgb: %s, brightness_ratio_r = %x\n", __func__, brightness_ratio_r);
 
 	/* get led green brightness ratio */
 	ret = of_property_read_u32(np, br_ratio_g, &temp);
 	if (IS_ERR_VALUE(ret)) {
-		pr_info("leds-max77833-rgb: %s, can't parsing brightness_ratio_g in dt\n", __func__);
+		max77833_dbg("leds-max77833-rgb: %s, can't parsing brightness_ratio_g in dt\n", __func__);
 	}
 	else {
 		brightness_ratio_g = (int)temp;
 	}
-	pr_info("leds-max77833-rgb: %s, brightness_ratio_g = %x\n", __func__, brightness_ratio_g);
+	max77833_dbg("leds-max77833-rgb: %s, brightness_ratio_g = %x\n", __func__, brightness_ratio_g);
 
 	/* get led blue brightness ratio */
 	ret = of_property_read_u32(np, br_ratio_b, &temp);
 	if (IS_ERR_VALUE(ret)) {
-		pr_info("leds-max77833-rgb: %s, can't parsing brightness_ratio_b in dt\n", __func__);
+		max77833_dbg("leds-max77833-rgb: %s, can't parsing brightness_ratio_b in dt\n", __func__);
 	}
 	else {
 		brightness_ratio_b = (int)temp;
 	}
-	pr_info("leds-max77833-rgb: %s, brightness_ratio_b = %x\n", __func__, brightness_ratio_b);
+	max77833_dbg("leds-max77833-rgb: %s, brightness_ratio_b = %x\n", __func__, brightness_ratio_b);
 	return pdata;
 }
 #endif
@@ -557,9 +541,6 @@ static ssize_t store_max77833_rgb_lowpower(struct device *dev,
 {
 	int ret;
 	u8 led_lowpower;
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	struct max77833_rgb *max77833_rgb = dev_get_drvdata(dev);
-	#endif
 
 	ret = kstrtou8(buf, 0, &led_lowpower);
 	if (ret != 0) {
@@ -568,14 +549,6 @@ static ssize_t store_max77833_rgb_lowpower(struct device *dev,
 	}
 
 	led_lowpower_mode = led_lowpower;
-
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-    led_dynamic_current = (led_lowpower_mode) ? leds_control.current_low : leds_control.current_high;
-
-    max77833_rgb_set_state(&max77833_rgb->led[RED], led_dynamic_current, LED_BLINK);
-    max77833_rgb_set_state(&max77833_rgb->led[GREEN], led_dynamic_current, LED_BLINK);
-    max77833_rgb_set_state(&max77833_rgb->led[BLUE], led_dynamic_current, LED_BLINK);
-	#endif
 
 	dev_dbg(dev, "led_lowpower mode set to %i\n", led_lowpower);
 
@@ -586,11 +559,8 @@ static ssize_t store_max77833_rgb_brightness(struct device *dev,
 					const char *buf, size_t count)
 {
 	int ret;
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	u8 max_brightness;
-	#endif
 	u8 brightness;
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	ret = kstrtou8(buf, 0, &brightness);
 	if (ret != 0) {
@@ -600,13 +570,8 @@ static ssize_t store_max77833_rgb_brightness(struct device *dev,
 
 	led_lowpower_mode = 0;
 
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-    max_brightness = (led_lowpower_mode) ? leds_control.current_low : leds_control.current_high;
-    brightness = (brightness * max_brightness) / LED_MAX_CURRENT;
-	#else
-    if (brightness > LED_MAX_CURRENT)
-    brightness = LED_MAX_CURRENT;
-	#endif
+	if (brightness > LED_MAX_CURRENT)
+		brightness = LED_MAX_CURRENT;
 
 	led_dynamic_current = brightness;
 
@@ -622,7 +587,7 @@ static ssize_t store_max77833_rgb_pattern(struct device *dev,
 	struct max77833_rgb *max77833_rgb = dev_get_drvdata(dev);
 	unsigned int mode = 0;
 	int ret;
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	ret = sscanf(buf, "%1d", &mode);
 	if (ret == 0) {
@@ -649,51 +614,25 @@ static ssize_t store_max77833_rgb_pattern(struct device *dev,
 		break;
 	}
 	case CHARGING_ERR:
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	if (leds_control.noti_ramp_control == 1)
-		max77833_rgb_ramp(dev, leds_control.noti_ramp_up, leds_control.noti_ramp_down);
-	#endif
 		max77833_rgb_blink(dev, 500, 500);
 		max77833_rgb_set_state(&max77833_rgb->led[RED], led_dynamic_current, LED_BLINK);
 		break;
 	case MISSED_NOTI:
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	if (leds_control.noti_ramp_control == 1)
-		max77833_rgb_ramp(dev, leds_control.noti_ramp_up, leds_control.noti_ramp_down);
-		max77833_rgb_blink(dev, leds_control.noti_delay_on, leds_control.noti_delay_off);
+		max77833_rgb_blink(dev, 500, 5000);
 		max77833_rgb_set_state(&max77833_rgb->led[BLUE], led_dynamic_current, LED_BLINK);
-	#else
-	max77833_rgb_blink(dev, 500, 5000);
-	max77833_rgb_set_state(&max77833_rgb->led[BLUE], led_dynamic_current, LED_BLINK);
-	#endif
 		break;
 	case LOW_BATTERY:
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	if (leds_control.noti_ramp_control == 1)
-		max77833_rgb_ramp(dev, leds_control.noti_ramp_up, leds_control.noti_ramp_down);
-		max77833_rgb_blink(dev, leds_control.noti_delay_on, leds_control.noti_delay_off);
-		max77833_rgb_set_state(&max77833_rgb->led[RED], led_dynamic_current, LED_BLINK);
-	#else
 		max77833_rgb_blink(dev, 500, 5000);
 		max77833_rgb_set_state(&max77833_rgb->led[RED], led_dynamic_current, LED_BLINK);
-	#endif
 		break;
 	case FULLY_CHARGED:
 		max77833_rgb_set_state(&max77833_rgb->led[GREEN], led_dynamic_current, LED_ALWAYS_ON);
 		break;
 	case POWERING:
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	if (leds_control.noti_ramp_control == 1)
-		max77833_rgb_ramp(dev, leds_control.noti_ramp_up, leds_control.noti_ramp_down);
-		max77833_rgb_blink(dev, leds_control.noti_delay_on, leds_control.noti_delay_off);
-		max77833_rgb_set_state(&max77833_rgb->led[BLUE], led_dynamic_current, LED_ALWAYS_ON);
-		max77833_rgb_set_state(&max77833_rgb->led[GREEN], led_dynamic_current, LED_BLINK);
-	#else
 		max77833_rgb_ramp(dev, 800, 800);
 		max77833_rgb_blink(dev, 200, 200);
 		max77833_rgb_set_state(&max77833_rgb->led[BLUE], led_dynamic_current, LED_ALWAYS_ON);
 		max77833_rgb_set_state(&max77833_rgb->led[GREEN], led_dynamic_current, LED_BLINK);
-	#endif
 		break;
 	default:
 		break;
@@ -820,16 +759,13 @@ static ssize_t store_max77833_rgb_blink(struct device *dev,
 		led_en |= (LED_BLINK << (2 * BLUE));
 		max77833_rgb_set_state(&max77833_rgb->led[BLUE], led_b_brightness, LED_DISABLE);
 	}
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-	if (leds_control.noti_ramp_control == 1)
-	max77833_rgb_ramp(dev, leds_control.noti_ramp_up, leds_control.noti_ramp_down);
-	#endif
+
 	max77833_rgb_blink(dev, delay_on_time, delay_off_time);
 	max77833_update_reg(max77833_rgb->i2c,
 		MAX77833_RGBLED_REG_LEDEN, led_en,
 		(0x3 << (2 * RED)) | (0x3 << (2 * GREEN)) | (0x3 << (2 * BLUE)));
 
-	pr_info("leds-max77833-rgb: %s, delay_on_time= %x, delay_off_time= %x\n", __func__, delay_on_time, delay_off_time);
+	max77833_dbg("leds-max77833-rgb: %s, delay_on_time= %x, delay_off_time= %x\n", __func__, delay_on_time, delay_off_time);
 	dev_dbg(dev, "led_blink is called, Color:0x%X Brightness:%i\n",
 			led_brightness, led_dynamic_current);
 	return count;
@@ -854,7 +790,7 @@ static ssize_t store_led_r(struct device *dev,
 		max77833_rgb_set_state(&max77833_rgb->led[RED], LED_OFF, LED_DISABLE);
 	}
 out:
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 	return count;
 }
 static ssize_t store_led_g(struct device *dev,
@@ -876,7 +812,7 @@ static ssize_t store_led_g(struct device *dev,
 		max77833_rgb_set_state(&max77833_rgb->led[GREEN], LED_OFF, LED_DISABLE);
 	}
 out:
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 	return count;
 }
 static ssize_t store_led_b(struct device *dev,
@@ -898,7 +834,7 @@ static ssize_t store_led_b(struct device *dev,
 		max77833_rgb_set_state(&max77833_rgb->led[BLUE], LED_OFF, LED_DISABLE);
 	}
 out:
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 	return count;
 }
 
@@ -983,7 +919,7 @@ static ssize_t led_blink_store(struct device *dev,
 		max77833_rgb->delay_off_times_ms);
 	max77833_rgb_set_state(&max77833_rgb_num->led[n], led_dynamic_current, LED_BLINK);
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 	return count;
 }
 
@@ -993,113 +929,6 @@ static DEVICE_ATTR(delay_off, 0640, led_delay_off_show, led_delay_off_store);
 static DEVICE_ATTR(blink, 0640, NULL, led_blink_store);
 
 #ifdef SEC_LED_SPECIFIC
-#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-static ssize_t show_leds_property(struct device *dev,
-                                  struct device_attribute *attr, char *buf);
-
-static ssize_t store_leds_property(struct device *dev,
-                                   struct device_attribute *attr,
-                                   const char *buf, size_t len);
-
-#define LEDS_ATTR(_name)				\
-{							\
-.attr = {					\
-.name = #_name,			\
-.mode = S_IRUGO | S_IWUSR | S_IWGRP,	\
-},					\
-.show = show_leds_property,			\
-.store = store_leds_property,			\
-}
-
-static struct device_attribute leds_control_attrs[] = {
-    LEDS_ATTR(led_lowpower_current),
-    LEDS_ATTR(led_highpower_current),
-    LEDS_ATTR(led_notification_ramp_control),
-    LEDS_ATTR(led_notification_ramp_up),
-    LEDS_ATTR(led_notification_ramp_down),
-    LEDS_ATTR(led_notification_delay_on),
-    LEDS_ATTR(led_notification_delay_off),
-};
-
-enum {
-    LOWPOWER_CURRENT = 0,
-    HIGHPOWER_CURRENT,
-	NOTIFICATION_RAMP_CONTROL,
-    NOTIFICATION_RAMP_UP,
-    NOTIFICATION_RAMP_DOWN,
-    NOTIFICATION_DELAY_ON,
-    NOTIFICATION_DELAY_OFF,
-};
-
-static ssize_t show_leds_property(struct device *dev,
-                                  struct device_attribute *attr, char *buf)
-{
-    const ptrdiff_t offset = attr - leds_control_attrs;
-
-    switch (offset) {
-        case LOWPOWER_CURRENT:
-            return sprintf(buf, "%d", leds_control.current_low);
-        case HIGHPOWER_CURRENT:
-            return sprintf(buf, "%d", leds_control.current_high);
-        case NOTIFICATION_RAMP_CONTROL:
-            return sprintf(buf, "%d", leds_control.noti_ramp_control);
-        case NOTIFICATION_RAMP_UP:
-            return sprintf(buf, "%d", leds_control.noti_ramp_up);
-        case NOTIFICATION_RAMP_DOWN:
-            return sprintf(buf, "%d", leds_control.noti_ramp_down);
-        case NOTIFICATION_DELAY_ON:
-            return sprintf(buf, "%d", leds_control.noti_delay_on);
-        case NOTIFICATION_DELAY_OFF:
-            return sprintf(buf, "%d", leds_control.noti_delay_off);
-    }
-
-    return -EINVAL;
-}
-
-static ssize_t store_leds_property(struct device *dev,
-                                   struct device_attribute *attr,
-                                   const char *buf, size_t len)
-{
-    int val;
-    const ptrdiff_t offset = attr - leds_control_attrs;
-
-    if(sscanf(buf, "%d", &val) != 1)
-        return -EINVAL;
-
-    switch (offset) {
-        case LOWPOWER_CURRENT:
-            sanitize_min_max(val, 0, LED_MAX_CURRENT);
-            leds_control.current_low = val;
-            break;
-        case HIGHPOWER_CURRENT:
-            sanitize_min_max(val, 0, LED_MAX_CURRENT);
-            leds_control.current_high = val;
-            break;
-	case NOTIFICATION_RAMP_CONTROL:
-            sanitize_min_max(val, 0, 1);
-            leds_control.noti_ramp_control = val;
-            break;
-	case NOTIFICATION_RAMP_UP:
-            sanitize_min_max(val, 0, 2000);
-            leds_control.noti_ramp_up = val;
-            break;
-        case NOTIFICATION_RAMP_DOWN:
-            sanitize_min_max(val, 0, 2000);
-            leds_control.noti_ramp_down = val;
-            break;
-	case NOTIFICATION_DELAY_ON:
-            sanitize_min_max(val, 0, 10000);
-            leds_control.noti_delay_on = val;
-            break;
-        case NOTIFICATION_DELAY_OFF:
-            sanitize_min_max(val, 0, 10000);
-            leds_control.noti_delay_off = val;
-            break;
-    }
-
-    return len;
-}
-#endif
 /* below nodes is SAMSUNG specific nodes */
 static DEVICE_ATTR(led_r, 0660, NULL, store_led_r);
 static DEVICE_ATTR(led_g, 0660, NULL, store_led_g);
@@ -1148,7 +977,7 @@ static int max77833_rgb_probe(struct platform_device *pdev)
 	char temp_name[4][40] = {{0,},}, name[40] = {0,}, *p;
 	int i, ret;
 
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 
 	octa_color = (lcdtype >> 16) & 0x0000000f;
 #ifdef CONFIG_OF
@@ -1161,12 +990,12 @@ static int max77833_rgb_probe(struct platform_device *pdev)
 	pdata = dev_get_platdata(dev);
 #endif
 
-	pr_info("leds-max77833-rgb: %s : lcdtype=%d, octa_color=%x device_type=%x \n",
+	max77833_dbg("leds-max77833-rgb: %s : lcdtype=%d, octa_color=%x device_type=%x \n",
 		__func__, lcdtype, octa_color, device_type);
 	max77833_rgb = devm_kzalloc(dev, sizeof(struct max77833_rgb), GFP_KERNEL);
 	if (unlikely(!max77833_rgb))
 		return -ENOMEM;
-	pr_info("leds-max77833-rgb: %s 1 \n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s 1 \n", __func__);
 
 	max77833_rgb->i2c = max77833_dev->i2c;
 
@@ -1212,19 +1041,13 @@ static int max77833_rgb_probe(struct platform_device *pdev)
 		goto device_create_err;
 	}
 
-	#ifdef CONFIG_LEDS_MAX77833_RGB_CONTROL
-    for(i = 0; i < ARRAY_SIZE(leds_control_attrs); i++) {
-        ret = sysfs_create_file(&led_dev->kobj, &leds_control_attrs[i].attr);
-    }
-	#endif
-
 	platform_set_drvdata(pdev, max77833_rgb);
 #if defined(CONFIG_LEDS_USE_ED28) && defined(CONFIG_SEC_FACTORY)
 	if( lcdtype == 0 && jig_status == false) {
 		max77833_rgb_set_state(&max77833_rgb->led[RED], led_dynamic_current, LED_ALWAYS_ON);
 	}
 #endif
-	pr_info("leds-max77833-rgb: %s done\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s done\n", __func__);
 
 	return 0;
 
@@ -1287,7 +1110,7 @@ static struct platform_driver max77833_fled_driver = {
 
 static int __init max77833_rgb_init(void)
 {
-	pr_info("leds-max77833-rgb: %s\n", __func__);
+	max77833_dbg("leds-max77833-rgb: %s\n", __func__);
 	return platform_driver_register(&max77833_fled_driver);
 }
 module_init(max77833_rgb_init);

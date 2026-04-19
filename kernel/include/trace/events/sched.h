@@ -182,6 +182,31 @@ TRACE_EVENT(sched_migrate_task,
 		  __entry->orig_cpu, __entry->dest_cpu)
 );
 
+/*
+ * Tracepoint for a CPU going offline/online:
+ */
+TRACE_EVENT(sched_cpu_hotplug,
+
+	TP_PROTO(int affected_cpu, int error, int status),
+
+	TP_ARGS(affected_cpu, error, status),
+
+	TP_STRUCT__entry(
+		__field(	int,	affected_cpu		)
+		__field(	int,	error			)
+		__field(	int,	status			)
+	),
+
+	TP_fast_assign(
+		__entry->affected_cpu	= affected_cpu;
+		__entry->error		= error;
+		__entry->status		= status;
+	),
+
+	TP_printk("cpu %d %s error=%d", __entry->affected_cpu,
+		__entry->status ? "online" : "offline", __entry->error)
+);
+
 DECLARE_EVENT_CLASS(sched_process_template,
 
 	TP_PROTO(struct task_struct *p),
@@ -586,6 +611,7 @@ TRACE_EVENT(sched_task_usage_ratio,
 #define HMP_MIGRATE_FORCE	1
 #define HMP_MIGRATE_OFFLOAD	2
 #define HMP_MIGRATE_IDLE_PULL	3
+
 TRACE_EVENT(sched_hmp_migrate,
 
 	TP_PROTO(struct task_struct *tsk, int dest, int force),
@@ -609,6 +635,33 @@ TRACE_EVENT(sched_hmp_migrate,
 	TP_printk("comm=%s pid=%d dest=%d force=%d",
 			__entry->comm, __entry->pid,
 			__entry->dest, __entry->force)
+);
+
+TRACE_EVENT(sched_hmp_migrate_compensation,
+
+	TP_PROTO(struct task_struct *tsk, int dest, int force, int load),
+
+	TP_ARGS(tsk, dest, force, load),
+
+	TP_STRUCT__entry(
+		__array(char, comm, TASK_COMM_LEN)
+		__field(pid_t, pid)
+		__field(int,  dest)
+		__field(int,  force)
+		__field(int,  load)
+	),
+
+	TP_fast_assign(
+	memcpy(__entry->comm, tsk->comm, TASK_COMM_LEN);
+		__entry->pid   = tsk->pid;
+		__entry->dest  = dest;
+		__entry->force = force;
+		__entry->load = load;
+	),
+
+	TP_printk("comm=%s pid=%d dest=%d force=%d, load=%d",
+			__entry->comm, __entry->pid,
+			__entry->dest, __entry->force, __entry->load)
 );
 
 TRACE_EVENT(sched_hmp_offload_abort,

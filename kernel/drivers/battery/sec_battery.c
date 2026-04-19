@@ -10,15 +10,7 @@
  * published by the Free Software Foundation.
  */
 #include <linux/battery/sec_battery.h>
-
 #include <linux/sec_debug.h>
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-#include <linux/variant_detection.h>
-#endif
-#include <linux/moduleparam.h>
-
-static int wl_polling = 10;
-module_param(wl_polling, int, 0644);
 
 const char *charger_chip_name;
 
@@ -27,6 +19,15 @@ bool sleep_mode = false;
 bool wpc_temp_mode = false;
 #endif
 bool slate_mode_state;
+
+#define SEC_INPUT_VOLTAGE_5V	5
+#define SEC_INPUT_VOLTAGE_9V	9
+
+static unsigned int STORE_MODE_CHARGING_MAX = 75;
+static unsigned int STORE_MODE_CHARGING_MIN = 25;
+
+module_param_named(store_mode_max, STORE_MODE_CHARGING_MAX, uint, S_IWUSR | S_IRUGO);
+module_param_named(store_mode_min, STORE_MODE_CHARGING_MIN, uint, S_IWUSR | S_IRUGO);
 
 /**************************************************************/
 #ifdef CONFIG_BATTERY_SWELLING_SELF_DISCHARGING
@@ -63,6 +64,7 @@ static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(chg_temp_adc),
 	SEC_BATTERY_ATTR(batt_vf_adc),
 	SEC_BATTERY_ATTR(batt_slate_mode),
+	SEC_BATTERY_ATTR(charging_enabled),
 
 	SEC_BATTERY_ATTR(batt_lp_charging),
 	SEC_BATTERY_ATTR(siop_activated),
@@ -175,7 +177,7 @@ static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(cisd_fullcaprep_max),
 #if defined(CONFIG_BATTERY_CISD)
 	SEC_BATTERY_ATTR(cisd_data),
-#endif
+#endif	
 };
 
 static enum power_supply_property sec_battery_props[] = {
@@ -209,11 +211,15 @@ static enum power_supply_property sec_battery_props[] = {
 
 static enum power_supply_property sec_power_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
 };
 
 static enum power_supply_property sec_ac_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
 };
 
 static enum power_supply_property sec_ps_props[] = {
@@ -820,7 +826,7 @@ static bool sec_bat_ovp_uvlo_result(
 			battery->is_recharging = false;
 			/* Take the wakelock during 10 seconds
 			   when over-voltage status is detected	 */
-			wake_lock_timeout(&battery->vbus_wake_lock, HZ * wl_polling);
+			wake_lock_timeout(&battery->vbus_wake_lock, HZ * 10);
 			break;
 		}
 		power_supply_changed(&battery->psy_bat);
@@ -866,7 +872,7 @@ static bool sec_bat_ovp_uvlo(struct sec_battery_info *battery)
 	}
 
 	/* Move the location for calling the get_health
-	   in case of attaching the jig */
+	   in case of attaching the jig */ 
 	if (battery->factory_mode || battery->is_jig_on) {
 		dev_dbg(battery->dev,
 			"%s: No need to check in factory mode\n",
@@ -2143,7 +2149,7 @@ static bool sec_bat_time_management(
 
 	battery->charging_passed_time = charging_time;
 
-	if (!battery->store_mode){
+	if (!battery->store_mode || !battery->charging_enabled ){
 		if (battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS ||
 		    battery->cable_type == POWER_SUPPLY_TYPE_HV_UNKNOWN ||
 		    battery->cable_type == POWER_SUPPLY_TYPE_HV_ERR) {
@@ -2528,7 +2534,7 @@ static void sec_bat_do_fullcharged(
 	 * activated wake lock in a few seconds
 	 */
 	if (battery->pdata->polling_type == SEC_BATTERY_MONITOR_ALARM)
-		wake_lock_timeout(&battery->vbus_wake_lock, HZ * wl_polling);
+		wake_lock_timeout(&battery->vbus_wake_lock, HZ * 10);
 }
 
 static bool sec_bat_fullcharged_check(
@@ -2749,7 +2755,7 @@ static void sec_bat_get_battery_info(
 		battery->current_max, battery->capacity,
 		battery->temperature, battery->chg_temp,
 		battery->wpc_temp, battery->is_hc_usb);
-	dev_info(battery->dev,
+	dev_dbg(battery->dev,
 		"%s,Vavg(%dmV),Vocv(%dmV),Tamb(%d),"
 		"Iavg(%dmA),Isysavg(%dmA),Iadc(%d)\n",
 		battery->present ? "Connected" : "Disconnected",
@@ -3188,7 +3194,7 @@ static void sec_bat_fw_update_work(struct sec_battery_info *battery, int mode)
 
 	dev_info(battery->dev, "%s \n", __func__);
 
-	wake_lock_timeout(&battery->vbus_wake_lock, HZ * wl_polling);
+	wake_lock_timeout(&battery->vbus_wake_lock, HZ * 10);
 
 	switch (mode) {
 		case SEC_WIRELESS_RX_SDCARD_MODE:
@@ -3305,7 +3311,7 @@ static void sec_bat_monitor_work(
 		monitor_work.work);
 	static struct timespec old_ts;
 	struct timespec c_ts;
-#if defined(CONFIG_WIRELESS_CHARGER_INBATTERY)
+#if defined(CONFIG_WIRELESS_CHARGER_INBATTERY)	
 	union power_supply_propval value;
 #endif
 	dev_dbg(battery->dev, "%s: Start\n", __func__);
@@ -3459,12 +3465,26 @@ continue_monitor:
 		 sec_bat_health_str[battery->health],
 		 battery->cable_type, battery->muic_cable_type, battery->siop_level, battery->batt_cycle);
 #endif
+
+if (!battery->charging_enabled && !lpcharge && (battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)) {
+	sec_bat_set_charging_status(battery,
+					POWER_SUPPLY_STATUS_DISCHARGING);
+			sec_bat_set_charge(battery, false);
+			
+				/* Enable charging on capacity lower than 30%, in case something bad happened */
+		if ((battery->capacity <= 30) && (battery->status == POWER_SUPPLY_STATUS_DISCHARGING)) {
+			sec_bat_set_charging_status(battery,
+						    POWER_SUPPLY_STATUS_CHARGING);
+			sec_bat_set_charge(battery, true);
+		}
+}
+
 #if defined(CONFIG_SAMSUNG_BATTERY_ENG_TEST)
 	dev_info(battery->dev,
 			"%s: battery->stability_test(%d), battery->eng_not_full_status(%d)\n",
 			__func__, battery->stability_test, battery->eng_not_full_status);
 #endif
-	if (battery->store_mode && !lpcharge && (battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)) {
+	if (battery->store_mode  && !lpcharge && (battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)) {
 
 		dev_info(battery->dev,
 			"%s: @battery->capacity = (%d), battery->status= (%d), battery->store_mode=(%d)\n",
@@ -3481,6 +3501,16 @@ continue_monitor:
 			sec_bat_set_charge(battery, true);
 		}
 	}
+	
+	if(!battery->store_mode && battery->charging_enabled && battery->charging_suspended && !lpcharge && (battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)){
+		pr_info("%s: @battery->capacity = (%d), battery->status= (%d), battery->charging_enabled=(%d)\n",
+			 __func__, battery->capacity, battery->status, battery->charging_enabled);
+		sec_bat_set_charging_status(battery,
+				POWER_SUPPLY_STATUS_CHARGING);
+		sec_bat_set_charge(battery, true);
+		battery->charging_suspended = false;
+	}
+	
 	power_supply_changed(&battery->psy_bat);
 
 skip_monitor:
@@ -3563,7 +3593,7 @@ static void sec_bat_cable_work(struct work_struct *work)
 		current_cable_type = POWER_SUPPLY_TYPE_WIRELESS;
 	else
 		current_cable_type = battery->wire_status;
-#endif
+#endif	
 
 	if ((current_cable_type == battery->cable_type) && !battery->slate_mode) {
 		dev_dbg(battery->dev,
@@ -3619,7 +3649,7 @@ static void sec_bat_cable_work(struct work_struct *work)
 	 * if cable is connected and disconnected,
 	 * activated wake lock in a few seconds
 	 */
-	wake_lock_timeout(&battery->vbus_wake_lock, HZ * wl_polling);
+	wake_lock_timeout(&battery->vbus_wake_lock, HZ * 10);
 
 	if (battery->cable_type == POWER_SUPPLY_TYPE_BATTERY ||
 		((battery->pdata->cable_check_type &
@@ -3694,6 +3724,13 @@ static void sec_bat_cable_work(struct work_struct *work)
 			else if (!keep_charging_state)
 				sec_bat_set_charging_status(battery,
 						POWER_SUPPLY_STATUS_CHARGING);
+			
+			if (battery->status != POWER_SUPPLY_STATUS_DISCHARGING) {
+				battery->input_voltage =
+					(battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS ||
+					battery->cable_type == POWER_SUPPLY_TYPE_HV_WIRELESS) ?
+					SEC_INPUT_VOLTAGE_9V : SEC_INPUT_VOLTAGE_5V;
+			}
 
 			if (!keep_charging_state) {
 				if (sec_bat_set_charge(battery, true))
@@ -3907,7 +3944,10 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 			battery->slate_mode);
 		break;
-
+	case CHARGING_ENABLED:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+			battery->charging_enabled);
+		break;
 	case BATT_LP_CHARGING:
 		if (lpcharge) {
 			i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
@@ -4182,7 +4222,7 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 				       battery->discharging_ntc);
 		} else {
 			pr_info("[SDCHG][%s] discharging info structure is null!!\n", __func__);
-		}
+		}	
 		break;
 	case BATT_DISCHARGING_NTC_ADC:
 		if (battery->pdata->sdchg_info) {
@@ -4310,7 +4350,7 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 	case BATT_WIRELESS_VOUT:
 		psy_do_property(battery->pdata->wireless_charger_name, get,
 			POWER_SUPPLY_PROP_ENERGY_NOW, value);
-		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n", value.intval);
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n", value.intval);	
 		break;
 	case BATT_WIRELESS_VRCT:
 		psy_do_property(battery->pdata->wireless_charger_name, get,
@@ -4464,7 +4504,7 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 	case CISD_FULLCAPREP_MAX:
 		{
 			union power_supply_propval fullcaprep_val;
-
+			
 			fullcaprep_val.intval = SEC_BATTERY_CAPACITY_FULL;
 			psy_do_property(battery->pdata->fuelgauge_name, get,
 				POWER_SUPPLY_PROP_ENERGY_NOW, fullcaprep_val);
@@ -4614,7 +4654,24 @@ ssize_t sec_bat_store_attrs(
 			ret = count;
 		}
 		break;
-
+	case CHARGING_ENABLED:
+		if (sscanf(buf, "%d\n", &x) == 1) {
+			union power_supply_propval value;
+			if (x) {
+				battery->charging_enabled = true;
+			} else {
+				battery->charging_enabled = false;
+				battery->charging_suspended = true;
+			}
+						
+			value.intval = battery->store_mode;
+			psy_do_property(battery->pdata->charger_name, set,
+					POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, value);
+			queue_delayed_work_on(0, battery->monitor_wqueue,
+					   &battery->cable_work, 0);
+			ret = count;
+		}
+		break;
 	case BATT_LP_CHARGING:
 		break;
 	case SIOP_ACTIVATED:
@@ -4770,7 +4827,7 @@ ssize_t sec_bat_store_attrs(
 	case HV_CHARGER_SUPPORT:
 		break;
 	case HV_WC_CHARGER_SUPPORT:
-		break;
+		break;	
 	case FACTORY_MODE:
 		if (sscanf(buf, "%d\n", &x) == 1) {
 			battery->factory_mode = x ? true : false;
@@ -4779,22 +4836,14 @@ ssize_t sec_bat_store_attrs(
 		break;
 	case STORE_MODE:
 		if (sscanf(buf, "%d\n", &x) == 1) {
-			if (x) {
-				battery->store_mode = true;
-#if !defined(CONFIG_SEC_FACTORY)
-				if (battery->store_mode) {
-					if (battery->capacity <= 5) {
-						battery->ignore_store_mode = true;
-					} else {
-						union power_supply_propval value;
-						value.intval = battery->store_mode;
-						psy_do_property(battery->pdata->charger_name, set,
-								POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, value);
-					}
-				}
-#endif
-			}
+			battery->store_mode = x ? true : false;
 			ret = count;
+			if (battery->store_mode) {
+				union power_supply_propval value;
+				value.intval = battery->store_mode;
+				psy_do_property(battery->pdata->charger_name, set,
+						POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, value);
+			}
 		}
 		break;
 	case UPDATE:
@@ -5038,7 +5087,7 @@ ssize_t sec_bat_store_attrs(
 			union power_supply_propval value;
 			dev_err(battery->dev,
 					"%s: BATT_CAPACITY_MAX(%d), fg_reset(%d)\n", __func__, x, fg_reset);
-			if (!fg_reset && !battery->store_mode) {
+			if (!fg_reset && !battery->store_mode && battery->charging_enabled) {
 				value.intval = x;
 				psy_do_property(battery->pdata->fuelgauge_name, set,
 						POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN, value);
@@ -5428,7 +5477,7 @@ ssize_t sec_bat_store_attrs(
 			for(i=0; i<POWER_SUPPLY_TYPE_MAX; i++)
 				battery->pdata->charging_current[i].full_check_current_1st = x;
 		}
-		break;
+		break;	
 	case BATT_TUNE_TEMP_HIGH_EVENT:
 		sscanf(buf, "%d\n", &x);
 		pr_info("%s temp high event block  = %d ",__func__, x);
@@ -5554,7 +5603,7 @@ ssize_t sec_bat_store_attrs(
 					pcisd->data[CISD_DATA_CAP_PER_TIME] = 0;
 					pcisd->data[CISD_DATA_RECHARGING_TIME] = 0x7FFFFFFF;
 				} else {
-					/* update data */
+					/* update data */			
 					for (i = 0; i < CISD_DATA_MAX; i++)
 						pcisd->data[i] = temp_data[i];
 				}
@@ -5643,7 +5692,7 @@ static int sec_bat_set_property(struct power_supply *psy,
 			break;
 		} else {
 			battery->wire_status = current_cable_type;
-			if ((battery->wire_status == POWER_SUPPLY_TYPE_BATTERY) &&
+			if ((battery->wire_status == POWER_SUPPLY_TYPE_BATTERY) && 
 				(battery->wc_status != SEC_WIRELESS_PAD_NONE) )
 				current_cable_type = POWER_SUPPLY_TYPE_WIRELESS;
 		}
@@ -5725,10 +5774,6 @@ static int sec_bat_get_property(struct power_supply *psy,
 	struct sec_battery_info *battery =
 		container_of(psy, struct sec_battery_info, psy_bat);
 	union power_supply_propval value;
-#if defined(CONFIG_STORE_MODE)
-	union power_supply_propval value_ac;
-	union power_supply_propval value_usb;
-#endif
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
@@ -5757,15 +5802,6 @@ static int sec_bat_get_property(struct power_supply *psy,
 			} else
 #endif
 				val->intval = battery->status;
-#if defined(CONFIG_STORE_MODE)
-			psy_do_property("ac", get, POWER_SUPPLY_PROP_ONLINE, value_ac);
-			psy_do_property("usb", get, POWER_SUPPLY_PROP_ONLINE, value_usb);
-			if (battery->store_mode && !lpcharge &&
-				(value_ac.intval || value_usb.intval) &&
-				(battery->status == POWER_SUPPLY_STATUS_DISCHARGING)) {
-				val->intval = POWER_SUPPLY_STATUS_CHARGING;
-			}
-#endif
 		}
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
@@ -5792,7 +5828,7 @@ static int sec_bat_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
 		if(battery->cable_type == POWER_SUPPLY_TYPE_HV_WIRELESS && sleep_mode)
-			val->intval = POWER_SUPPLY_TYPE_WIRELESS;
+			val->intval = POWER_SUPPLY_TYPE_WIRELESS;		
 		else if(battery->cable_type == POWER_SUPPLY_TYPE_HV_WIRELESS)
 			val->intval = POWER_SUPPLY_TYPE_HV_WIRELESS_ETX;
 
@@ -5811,7 +5847,7 @@ static int sec_bat_get_property(struct power_supply *psy,
 		psy_do_property(battery->pdata->fuelgauge_name, get,
 				POWER_SUPPLY_PROP_VOLTAGE_NOW, value);
 		battery->voltage_now = value.intval;
-		dev_err(battery->dev,
+		dev_dbg(battery->dev,
 			"%s: voltage now(%d)\n", __func__, battery->voltage_now);
 #endif
 		/* voltage value should be in uV */
@@ -5823,7 +5859,7 @@ static int sec_bat_get_property(struct power_supply *psy,
 		psy_do_property(battery->pdata->fuelgauge_name, get,
 				POWER_SUPPLY_PROP_VOLTAGE_AVG, value);
 		battery->voltage_avg = value.intval;
-		dev_err(battery->dev,
+		dev_dbg(battery->dev,
 			"%s: voltage avg(%d)\n", __func__, battery->voltage_avg);
 #endif
 		/* voltage value should be in uV */
@@ -5831,7 +5867,7 @@ static int sec_bat_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		val->intval = battery->current_now;
-		break;
+		break;	
 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_REGULATION:
 		val->intval = battery->cable_type;
 		pr_info("%s cable type = %d \n", __func__, val->intval);
@@ -5935,9 +5971,21 @@ static int sec_usb_get_property(struct power_supply *psy,
 	struct sec_battery_info *battery =
 		container_of(psy, struct sec_battery_info, psy_usb);
 
-	if (psp != POWER_SUPPLY_PROP_ONLINE)
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		/* V -> uV */
+		val->intval = battery->input_voltage * 1000000;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		/* mA -> uA */
+		val->intval = battery->pdata->charging_current[battery->cable_type].input_current_limit * 1000;
+		return 0;
+	default:
 		return -EINVAL;
-
+	}
+	
 	if ((battery->health == POWER_SUPPLY_HEALTH_OVERVOLTAGE) ||
 	    (battery->health == POWER_SUPPLY_HEALTH_UNDERVOLTAGE) ||
 	    (battery->pdata->camera_temp_check && battery->camera_limit)){
@@ -6012,6 +6060,14 @@ static int sec_ac_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_TEMP:
 		val->intval = battery->chg_temp;
 		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		/* V -> uV */
+		val->intval = battery->input_voltage * 1000000;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		/* mA -> uA */
+		val->intval = battery->pdata->charging_current[battery->cable_type].input_current_limit * 1000;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -6026,8 +6082,20 @@ static int sec_wireless_get_property(struct power_supply *psy,
 	struct sec_battery_info *battery =
 		container_of(psy, struct sec_battery_info, psy_wireless);
 
-	if (psp != POWER_SUPPLY_PROP_ONLINE)
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		/* V -> uV */
+		val->intval = battery->input_voltage * 1000000;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		/* mA -> uA */
+		val->intval = battery->pdata->charging_current[battery->cable_type].input_current_limit * 1000;
+		return 0;
+	default:
 		return -EINVAL;
+	}
 
 	if (battery->pdata->camera_temp_check && battery->camera_limit) {
 		val->intval = 0;
@@ -6491,7 +6559,7 @@ static int usb_handle_notification(struct notifier_block *nb,
 		container_of(nb, struct sec_battery_info, usb_nb);
 
 	switch(action) {
-	case EXTERNAL_NOTIFY_3S_NODEVICE:
+	case EXTERNAL_NOTIFY_3S_NODEVICE:		
 		if (battery->muic_cable_type == ATTACHED_DEV_HMT_MUIC) {
 			pr_info("%s: 3S_NODEVICE(USB HOST Connection timeout)\n", __func__);
 			battery->usb_3s_nodevice = true;
@@ -6524,7 +6592,7 @@ static int sec_bat_parse_dt(struct device *dev,
 		return 1;
 	}
 
-#if defined(CONFIG_BATTERY_CISD)
+#if defined(CONFIG_BATTERY_CISD)	
 	ret = of_property_read_u32(np, "battery,cisd_cap_high_thr",
 		&pdata->cisd_cap_high_thr);
 	if (ret) {
@@ -6576,17 +6644,9 @@ static int sec_bat_parse_dt(struct device *dev,
 		&pdata->technology);
 	if (ret)
 		pr_info("%s : technology is Empty\n", __func__);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (variant_edge == IS_EDGE)
-		ret = of_property_read_u32(np,
-			"battery,wireless_cc_cv_E", &pdata->wireless_cc_cv);
-	else
-		ret = of_property_read_u32(np,
-			"battery,wireless_cc_cv_F", &pdata->wireless_cc_cv);
-#else
+
 	ret = of_property_read_u32(np,
 		"battery,wireless_cc_cv", &pdata->wireless_cc_cv);
-#endif
 
 	pdata->waterproof = of_property_read_bool(np, "battery,waterproof");
 
@@ -6611,14 +6671,7 @@ static int sec_bat_parse_dt(struct device *dev,
 		pr_info("%s : Thermal source is Empty\n", __func__);
 
 	if (pdata->thermal_source == SEC_BATTERY_THERMAL_SOURCE_ADC) {
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-		if (variant_edge == IS_EDGE)
-			p = of_get_property(np, "battery,temp_table_adc_E", &len);
-		else
-			p = of_get_property(np, "battery,temp_table_adc_F", &len);
-#else
 		p = of_get_property(np, "battery,temp_table_adc", &len);
-#endif
 		if (!p)
 			return 1;
 
@@ -6633,100 +6686,7 @@ static int sec_bat_parse_dt(struct device *dev,
 		pdata->temp_amb_adc_table =
 			kzalloc(sizeof(sec_bat_adc_table_data_t) *
 				pdata->temp_adc_table_size, GFP_KERNEL);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-		for(i = 0; i < pdata->temp_adc_table_size; i++) {
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-					 "battery,temp_table_adc_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-					 "battery,temp_table_adc_F", i, &temp);
 
-			pdata->temp_adc_table[i].adc = (int)temp;
-			if (ret)
-				pr_info("%s : Temp_adc_table(adc) is Empty\n",
-					__func__);
-
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-							 "battery,temp_table_data_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-							 "battery,temp_table_data_F", i, &temp);
-
-			pdata->temp_adc_table[i].data = (int)temp;
-			if (ret)
-				pr_info("%s : Temp_adc_table(data) is Empty\n",
-					__func__);
-
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-							 "battery,temp_table_adc_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-							 "battery,temp_table_adc_F", i, &temp);
-
-			pdata->temp_amb_adc_table[i].adc = (int)temp;
-			if (ret)
-				pr_info("%s : Temp_amb_adc_table(adc) is Empty\n",
-					__func__);
-
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-							 "battery,temp_table_data_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-							 "battery,temp_table_data_F", i, &temp);
-
-			pdata->temp_amb_adc_table[i].data = (int)temp;
-			if (ret)
-				pr_info("%s : Temp_amb_adc_table(data) is Empty\n",
-					__func__);
-		}
-
-		/* chg temp adc */
-		if (variant_edge == IS_EDGE)
-			p = of_get_property(np, "battery,chg_temp_table_adc_E", &len);
-		else
-			p = of_get_property(np, "battery,chg_temp_table_adc_F", &len);
-
-		if (!p)
-			return 1;
-
-		len = len / sizeof(u32);
-
-		pdata->chg_temp_adc_table_size = len;
-
-		pdata->chg_temp_adc_table =
-			kzalloc(sizeof(sec_bat_adc_table_data_t) *
-				pdata->chg_temp_adc_table_size, GFP_KERNEL);
-
-		for(i = 0; i < pdata->chg_temp_adc_table_size; i++) {
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-							 "battery,chg_temp_table_adc_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-							 "battery,chg_temp_table_adc_F", i, &temp);
-
-			pdata->chg_temp_adc_table[i].adc = (int)temp;
-			if (ret)
-				pr_info("%s : CHG_Temp_adc_table(adc) is Empty\n",
-					__func__);
-
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-							 "battery,chg_temp_table_data_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-							 "battery,chg_temp_table_data_F", i, &temp);
-
-			pdata->chg_temp_adc_table[i].data = (int)temp;
-			if (ret)
-				pr_info("%s : CHG_Temp_adc_table(data) is Empty\n",
-					__func__);
-		}
-#else
 		for(i = 0; i < pdata->temp_adc_table_size; i++) {
 			ret = of_property_read_u32_index(np,
 					 "battery,temp_table_adc", i, &temp);
@@ -6785,7 +6745,6 @@ static int sec_bat_parse_dt(struct device *dev,
 				pr_info("%s : CHG_Temp_adc_table(data) is Empty\n",
 					__func__);
 		}
-#endif
 
 		/* wpc temp adc */
 		p = of_get_property(np, "battery,wpc_temp_table_adc", &len);
@@ -6865,46 +6824,7 @@ static int sec_bat_parse_dt(struct device *dev,
 		&pdata->wpc_temp_check);
 	if (ret)
 		pr_info("%s : wpc_temp_check is Empty\n", __func__);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (pdata->chg_temp_check) {
-		if (variant_edge == IS_EDGE) {
-			ret = of_property_read_u32(np, "battery,chg_high_temp_1st_E",
-					   &temp);
-			pdata->chg_high_temp_1st = (int)temp;
-			if (ret)
-				pr_info("%s : chg_high_temp_threshold is Empty\n", __func__);
 
-			ret = of_property_read_u32(np, "battery,chg_high_temp_2nd_E",
-					   &temp);
-			pdata->chg_high_temp_2nd = (int)temp;
-			if (ret)
-				pr_info("%s : chg_high_temp_threshold is Empty\n", __func__);
-
-			ret = of_property_read_u32(np, "battery,chg_high_temp_recovery_E",
-					   &temp);
-			pdata->chg_high_temp_recovery = (int)temp;
-			if (ret)
-				pr_info("%s : chg_temp_recovery is Empty\n", __func__);
-		} else {
-			ret = of_property_read_u32(np, "battery,chg_high_temp_1st_F",
-					   &temp);
-			pdata->chg_high_temp_1st = (int)temp;
-			if (ret)
-				pr_info("%s : chg_high_temp_threshold is Empty\n", __func__);
-
-			ret = of_property_read_u32(np, "battery,chg_high_temp_2nd_F",
-					   &temp);
-			pdata->chg_high_temp_2nd = (int)temp;
-			if (ret)
-				pr_info("%s : chg_high_temp_threshold is Empty\n", __func__);
-
-			ret = of_property_read_u32(np, "battery,chg_high_temp_recovery_F",
-					   &temp);
-			pdata->chg_high_temp_recovery = (int)temp;
-			if (ret)
-				pr_info("%s : chg_temp_recovery is Empty\n", __func__);
-		}
-#else
 	if (pdata->chg_temp_check) {
 		ret = of_property_read_u32(np, "battery,chg_high_temp_1st",
 					   &temp);
@@ -6923,7 +6843,7 @@ static int sec_bat_parse_dt(struct device *dev,
 		pdata->chg_high_temp_recovery = (int)temp;
 		if (ret)
 			pr_info("%s : chg_temp_recovery is Empty\n", __func__);
-#endif
+
 		ret = of_property_read_u32(np, "battery,chg_charging_limit_current",
 					   &pdata->chg_charging_limit_current);
 		if (ret)
@@ -6995,7 +6915,7 @@ static int sec_bat_parse_dt(struct device *dev,
 		if (ret) {
 			pdata->mix_high_tchg = 999;
 			pr_info("%s : mix_high_tchg is Empty\n", __func__);
-		}
+		}		
 
 		ret = of_property_read_u32(np, "battery,mix_high_tbat_recov",
 			&pdata->mix_high_tbat_recov);
@@ -7065,17 +6985,9 @@ static int sec_bat_parse_dt(struct device *dev,
 			&pdata->inbat_voltage);
 	if (ret)
 		pr_info("%s : inbat_voltage is Empty\n", __func__);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (pdata->inbat_voltage) {
-		if (variant_edge == IS_EDGE)
-			p = of_get_property(np, "battery,inbat_voltage_table_adc_E", &len);
-		else
-			p = of_get_property(np, "battery,inbat_voltage_table_adc_F", &len);
-#else
 
 	if (pdata->inbat_voltage) {
 		p = of_get_property(np, "battery,inbat_voltage_table_adc", &len);
-#endif
 		if (!p)
 			return 1;
 
@@ -7086,20 +6998,10 @@ static int sec_bat_parse_dt(struct device *dev,
 		pdata->inbat_adc_table =
 			kzalloc(sizeof(sec_bat_adc_table_data_t) *
 					pdata->inbat_adc_table_size, GFP_KERNEL);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-		for(i = 0; i < pdata->inbat_adc_table_size; i++) {
-			if (variant_edge == IS_EDGE)
-				ret = of_property_read_u32_index(np,
-							 "battery,inbat_voltage_table_adc_E", i, &temp);
-			else
-				ret = of_property_read_u32_index(np,
-							 "battery,inbat_voltage_table_adc_F", i, &temp);
-#else
 
 		for(i = 0; i < pdata->inbat_adc_table_size; i++) {
 			ret = of_property_read_u32_index(np,
 							 "battery,inbat_voltage_table_adc", i, &temp);
-#endif
 			pdata->inbat_adc_table[i].adc = (int)temp;
 			if (ret)
 				pr_info("%s : inbat_adc_table(adc) is Empty\n",
@@ -7239,25 +7141,7 @@ static int sec_bat_parse_dt(struct device *dev,
 	pdata->temp_highlimit_recovery_event = (int)temp;
 	if (ret)
 		pr_info("%s : Temp highlimit recovery event is Empty\n", __func__);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (variant_edge == IS_EDGE)
-		ret = of_property_read_u32(np, "battery,temp_high_threshold_event_E",
-				   &temp);
-	else
-		ret = of_property_read_u32(np, "battery,temp_high_threshold_event_F",
-				   &temp);
 
-	pdata->temp_high_threshold_event =  (int)temp;
-	if (ret)
-		pr_info("%s : Temp high threshold event is Empty\n", __func__);
-
-	if (variant_edge == IS_EDGE)
-		ret = of_property_read_u32(np, "battery,temp_high_recovery_event_E",
-				   &temp);
-	else
-		ret = of_property_read_u32(np, "battery,temp_high_recovery_event_F",
-				   &temp);
-#else
 	ret = of_property_read_u32(np, "battery,temp_high_threshold_event",
 				   &temp);
 	pdata->temp_high_threshold_event =  (int)temp;
@@ -7266,7 +7150,6 @@ static int sec_bat_parse_dt(struct device *dev,
 
 	ret = of_property_read_u32(np, "battery,temp_high_recovery_event",
 				   &temp);
-#endif
 	pdata->temp_high_recovery_event =  (int)temp;
 	if (ret)
 		pr_info("%s : Temp high recovery event is Empty\n", __func__);
@@ -7294,25 +7177,6 @@ static int sec_bat_parse_dt(struct device *dev,
 	pdata->temp_highlimit_recovery_normal =  (int)temp;
 	if (ret)
 		pr_info("%s : Temp highlimit recovery normal is Empty\n", __func__);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (variant_edge == IS_EDGE)
-		ret = of_property_read_u32(np, "battery,temp_high_threshold_normal_E",
-				   &temp);
-	else
-		ret = of_property_read_u32(np, "battery,temp_high_threshold_normal_F",
-				   &temp);
-
-	pdata->temp_high_threshold_normal =  (int)temp;
-	if (ret)
-		pr_info("%s : Temp high threshold normal is Empty\n", __func__);
-
-	if (variant_edge == IS_EDGE)
-		ret = of_property_read_u32(np, "battery,temp_high_recovery_normal_E",
-				   &temp);
-	else
-		ret = of_property_read_u32(np, "battery,temp_high_recovery_normal_F",
-				   &temp);
-#else
 
 	ret = of_property_read_u32(np, "battery,temp_high_threshold_normal",
 				   &temp);
@@ -7322,7 +7186,6 @@ static int sec_bat_parse_dt(struct device *dev,
 
 	ret = of_property_read_u32(np, "battery,temp_high_recovery_normal",
 				   &temp);
-#endif
 	pdata->temp_high_recovery_normal =  (int)temp;
 	if (ret)
 		pr_info("%s : Temp high recovery normal is Empty\n", __func__);
@@ -7350,45 +7213,6 @@ static int sec_bat_parse_dt(struct device *dev,
 	pdata->temp_highlimit_recovery_lpm = (int)temp;
 	if (ret)
 		pr_info("%s : Temp highlimit recovery lpm is Empty\n", __func__);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (variant_edge == IS_EDGE) {
-		ret = of_property_read_u32(np, "battery,temp_high_threshold_lpm_E",
-				   &temp);
-		pdata->temp_high_threshold_lpm = (int)temp;
-		if (ret)
-			pr_info("%s : Temp high threshold lpm is Empty\n", __func__);
-
-		ret = of_property_read_u32(np, "battery,temp_high_recovery_lpm_E",
-				   &temp);
-		pdata->temp_high_recovery_lpm = (int)temp;
-		if (ret)
-			pr_info("%s : Temp high recovery lpm is Empty\n", __func__);
-
-		ret = of_property_read_u32(np, "battery,temp_low_threshold_lpm_E",
-				   &temp);
-		pdata->temp_low_threshold_lpm = (int)temp;
-		if (ret)
-			pr_info("%s : Temp low threshold lpm is Empty\n", __func__);
-	} else {
-		ret = of_property_read_u32(np, "battery,temp_high_threshold_lpm_F",
-				   &temp);
-		pdata->temp_high_threshold_lpm = (int)temp;
-		if (ret)
-			pr_info("%s : Temp high threshold lpm is Empty\n", __func__);
-
-		ret = of_property_read_u32(np, "battery,temp_high_recovery_lpm_F",
-				   &temp);
-		pdata->temp_high_recovery_lpm = (int)temp;
-		if (ret)
-			pr_info("%s : Temp high recovery lpm is Empty\n", __func__);
-
-		ret = of_property_read_u32(np, "battery,temp_low_threshold_lpm_F",
-				   &temp);
-		pdata->temp_low_threshold_lpm = (int)temp;
-		if (ret)
-			pr_info("%s : Temp low threshold lpm is Empty\n", __func__);
-	}
-#else
 
 	ret = of_property_read_u32(np, "battery,temp_high_threshold_lpm",
 				   &temp);
@@ -7407,7 +7231,7 @@ static int sec_bat_parse_dt(struct device *dev,
 	pdata->temp_low_threshold_lpm = (int)temp;
 	if (ret)
 		pr_info("%s : Temp low threshold lpm is Empty\n", __func__);
-#endif
+
 	ret = of_property_read_u32(np, "battery,temp_low_recovery_lpm",
 				   &temp);
 	pdata->temp_low_recovery_lpm = (int)temp;
@@ -7777,7 +7601,7 @@ static void cable_initial_check(struct sec_battery_info *battery)
 				POWER_SUPPLY_PROP_ONLINE, value);
 		if (value.intval == POWER_SUPPLY_TYPE_WIRELESS) {
 			sec_bat_get_battery_info(battery);
-
+		
 			value.intval = 1;
 			psy_do_property("wireless", set,
 				POWER_SUPPLY_PROP_ONLINE, value);
@@ -7921,9 +7745,16 @@ static int __devinit sec_battery_probe(struct platform_device *pdev)
 	battery->cable_type = POWER_SUPPLY_TYPE_BATTERY;
 	battery->test_mode = 0;
 	battery->factory_mode = false;
+#if defined(CONFIG_STORE_MODE)
 	battery->store_mode = false;
-	battery->ignore_store_mode = false;
+	value.intval = battery->store_mode;
+	psy_do_property(battery->pdata->charger_name, set,
+			POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, value);
+#else
+	battery->store_mode = false;
+#endif
 	battery->slate_mode = false;
+	battery->charging_enabled = true;
 	slate_mode_state = battery->slate_mode;
 	battery->is_hc_usb = false;
 	battery->ignore_siop = false;
@@ -8181,19 +8012,6 @@ static int __devinit sec_battery_probe(struct platform_device *pdev)
 			POWER_SUPPLY_PROP_AFC_CHARGER_MODE,
 			value);
 #endif
-#if defined(CONFIG_STORE_MODE) && !defined(CONFIG_SEC_FACTORY)
-		battery->store_mode = true;
-		value.intval = 0;
-		psy_do_property(battery->pdata->fuelgauge_name, get,
-			POWER_SUPPLY_PROP_CAPACITY, value);
-		if (value.intval <= 5) {
-			battery->ignore_store_mode = true;
-		} else {
-			value.intval = battery->store_mode;
-			psy_do_property(battery->pdata->charger_name, set,
-					POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, value);
-		}
-#endif
 	if (pdata->initial_check)
 		pdata->initial_check();
 	else
@@ -8210,7 +8028,7 @@ static int __devinit sec_battery_probe(struct platform_device *pdev)
 			dev_info(battery->dev, "%s: sub pba available\n", __func__);
 			battery->pdata->sub_pba_available = false;
 		} else{
-			battery->pdata->sub_pba_available = true;
+			battery->pdata->sub_pba_available = true;	
 			dev_info(battery->dev, "%s: sub pba unavailable\n", __func__);
 		}
 	}
@@ -8229,10 +8047,6 @@ static int __devinit sec_battery_probe(struct platform_device *pdev)
 	dev_info(battery->dev,
 		"%s: SEC Battery Driver Loaded\n", __func__);
 
-#ifdef CONFIG_BATTERY_CONTROL
-	charger_control_init(battery);
-#endif
-	
 	return 0;
 
 err_req_irq:

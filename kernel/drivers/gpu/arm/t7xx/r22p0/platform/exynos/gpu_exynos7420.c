@@ -50,11 +50,11 @@ void __iomem *g3d1_outstanding_regs;
 
 /*  clk,vol,abb,min,max,down stay, pm_qos mem, pm_qos int, pm_qos cpu_kfc_min, pm_qos cpu_egl_max */
 static gpu_dvfs_info gpu_dvfs_table_default[] = {
-	{772, 900000, 0, 98, 100, 1, 0, 1552000, 400000,       0, 1300000},
-	{700, 900000, 0, 98,  99, 1, 0, 1552000, 400000,       0, 1300000},
-	{600, 900000, 0, 78,  85, 1, 0, 1552000, 413000,       0, 1300000},
-	{544, 900000, 0, 78,  85, 1, 0, 1026000, 413000,       0, 1800000},
-	{420, 900000, 0, 78,  85, 1, 0, 1026000, 267000,       0, 1800000},
+	{772, 900000, 0, 98, 100, 1, 0, 1552000, 400000, 1500000, 1300000},
+	{700, 900000, 0, 98,  99, 1, 0, 1552000, 400000, 1500000, 1300000},
+	{600, 900000, 0, 78,  85, 1, 0, 1552000, 400000, 1500000, 1300000},
+	{544, 900000, 0, 78,  85, 1, 0, 1026000, 400000, 1500000, 1800000},
+	{420, 900000, 0, 78,  85, 1, 0, 1026000, 267000,  900000, 1800000},
 	{350, 900000, 0, 78,  85, 1, 0,  543000, 200000,       0, CPU_MAX},
 	{266, 900000, 0, 78,  85, 1, 0,  416000, 160000,       0, CPU_MAX},
 };
@@ -74,7 +74,7 @@ static int hpm_freq_table[] = {
 
 static gpu_attribute gpu_config_attributes[] = {
 	{GPU_MAX_CLOCK, 772},
-	{GPU_MAX_CLOCK_LIMIT, 772},
+	{GPU_MAX_CLOCK_LIMIT, 700},
 	{GPU_MIN_CLOCK, 266},
 	{GPU_DVFS_START_CLOCK, 266},
 	{GPU_DVFS_BL_CONFIG_CLOCK, 266},
@@ -99,11 +99,11 @@ static gpu_attribute gpu_config_attributes[] = {
 	{GPU_VOLTAGE_OFFSET_MARGIN, 37500},
 	{GPU_TMU_CONTROL, 1},
 	{GPU_TEMP_THROTTLING1, 544},
-	{GPU_TEMP_THROTTLING2, 420},
-	{GPU_TEMP_THROTTLING3, 350},
+	{GPU_TEMP_THROTTLING2, 350},
+	{GPU_TEMP_THROTTLING3, 266},
 	{GPU_TEMP_THROTTLING4, 266},
 	{GPU_TEMP_TRIPPING, 266},
-	{GPU_POWER_COEFF, 900}, /* all core on param */
+	{GPU_POWER_COEFF, 443}, /* all core on param */
 	{GPU_DVFS_TIME_INTERVAL, 5},
 	{GPU_DEFAULT_WAKEUP_LOCK, 1},
 	{GPU_BUS_DEVFREQ, 1},

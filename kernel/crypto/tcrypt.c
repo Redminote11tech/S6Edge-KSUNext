@@ -66,8 +66,8 @@ static char *check[] = {
 	"camellia", "seed", "salsa20", "rmd128", "rmd160", "rmd256", "rmd320",
 	"lzo", "cts", "zlib", NULL
 };
-#ifdef CONFIG_CRYPTO_FIPS
-#ifdef CONFIG_CRYPTO_DRBG
+
+#if defined(CONFIG_CRYPTO_FIPS) && defined(CONFIG_CRYPTO_DRBG)
 static char *drbg_cores[] = {
 #ifdef CONFIG_CRYPTO_DRBG_CTR
 	"ctr_aes128",
@@ -88,7 +88,7 @@ static char *drbg_cores[] = {
 #endif /* CONFIG_CRYPTO_DRBG_HMAC */
 };
 #endif /* CONFIG_CRYPTO_DRBG */
-#endif /* CONFIG_CRYPTO_FIPS */
+
 static int test_cipher_jiffies(struct blkcipher_desc *desc, int enc,
 			       struct scatterlist *sg, int blen, int sec)
 {

@@ -20,7 +20,7 @@
 
 #include <plat/cpu.h>
 
-#include <mach/cpufreq.h>
+#include <soc/samsung/cpufreq.h>
 
 static struct exynos_dvfs_info *exynos_info;
 
@@ -326,7 +326,6 @@ err_cpufreq:
 	regulator_put(arm_regulator);
 err_vdd_arm:
 	kfree(exynos_info);
-	pr_debug("%s: failed initialization\n", __func__);
 	return -EINVAL;
 }
 late_initcall(exynos_cpufreq_init);

@@ -32,9 +32,10 @@
 
 #include <linux/mfd/arizona/core.h>
 #include <linux/mfd/arizona/registers.h>
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 #include <linux/variant_detection.h>
 #endif
+
 #include "arizona.h"
 
 static const char *wm5102_core_supplies[] = {
@@ -1363,14 +1364,14 @@ static int arizona_of_get_core_pdata(struct arizona *arizona)
 	arizona_of_get_max_channels(arizona, "wlf,max-channels-clocked");
 
 	arizona_of_get_dmicref(arizona, "wlf,dmic-ref");
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
+
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 	if (variant_aif_required == HAS_AIF)
-		arizona_of_get_inmode(arizona, "wlf,inmode_T");
+		arizona_of_get_inmode(arizona, "wlf,inmode_aif");
 	else
-		arizona_of_get_inmode(arizona, "wlf,inmode_F");
-#else
-        arizona_of_get_inmode(arizona, "wlf,inmode");
 #endif
+		arizona_of_get_inmode(arizona, "wlf,inmode");
+
 	arizona_of_read_u32_array(arizona, "wlf,out-mono", false,
 				  out_mono, ARRAY_SIZE(out_mono));
 	for (i = 0; i < ARRAY_SIZE(out_mono); ++i)
@@ -2172,10 +2173,16 @@ default:
 					   arizona->pdata.spk_fmt[i]);
 	}
 
+	pm_runtime_set_active(arizona->dev);
+	pm_runtime_enable(arizona->dev);
+
 	/* Set up for interrupts */
 	ret = arizona_irq_init(arizona);
 	if (ret != 0)
 		goto err_reset;
+
+	pm_runtime_set_autosuspend_delay(arizona->dev, 100);
+	pm_runtime_use_autosuspend(arizona->dev);
 
 	arizona_request_irq(arizona, ARIZONA_IRQ_CLKGEN_ERR, "CLKGEN error",
 			    arizona_clkgen_err, arizona);

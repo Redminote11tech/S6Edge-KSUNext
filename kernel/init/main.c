@@ -92,10 +92,11 @@
 #include <linux/rkp_entry.h> 
 #endif //CONFIG_TIMA_RKP
 
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 #include <linux/variant_detection.h>
 unsigned int model_type = VARDET_UNKNOWN;
 unsigned int variant_aif_required = NO_AIF;
-unsigned int variant_edge = NOT_EDGE;
+#endif
 
 static int kernel_init(void *);
 
@@ -152,6 +153,13 @@ static char *static_command_line;
 
 static char *execute_command;
 static char *ramdisk_execute_command;
+
+/*
+ * Used to generate warnings if static_key manipulation functions are used
+ * before jump_label_init is called.
+ */
+bool static_key_initialized __read_mostly = false;
+EXPORT_SYMBOL_GPL(static_key_initialized);
 
 /*
  * If set, this is an indication to the drivers that reset the underlying
@@ -576,6 +584,7 @@ asmlinkage void __init start_kernel(void)
 	 * lockdep hash:
 	 */
 	lockdep_init();
+	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
 	debug_objects_early_init();
 
@@ -609,126 +618,22 @@ asmlinkage void __init start_kernel(void)
 
 	printk(KERN_INFO "MDM_LOG - Start Kernel\n");
 	pr_notice("Kernel command line: %s\n", boot_command_line);
-
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 	/* Variant Detection */
-	/* models below do not require aif_format from dtb blob */
-	if (strstr(boot_command_line, "G920F"))
+	if ((strstr(boot_command_line, "G920T")) || (
+		strstr(boot_command_line, "G925T")) || 
+		(strstr(boot_command_line, "G920W8")) || 
+		(strstr(boot_command_line, "G925W8")) || 
+		(strstr(boot_command_line, "G920P")) || 
+		(strstr(boot_command_line, "G925P")) || 
+		(strstr(boot_command_line, "G928T")) ||
+		(strstr(boot_command_line, "G928W8")) ||
+		(strstr(boot_command_line, "N920T")) ||
+		(strstr(boot_command_line, "N920W8")))
 	{
-		pr_alert("FOUND G920F VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920F;
-	}
-	else if (strstr(boot_command_line, "G925F"))
-	{
-		pr_alert("FOUND G925F VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925F;
-	}
-	else if (strstr(boot_command_line, "G920I"))
-	{
-		pr_alert("FOUND G920I VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920I;
-	}
-	else if (strstr(boot_command_line, "G925I"))
-	{
-		pr_alert("FOUND G925I VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925I;
-	}
-	else if (strstr(boot_command_line, "G920S"))
-	{
-		pr_alert("FOUND G920S VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920S;
-	}
-	else if (strstr(boot_command_line, "G925S"))
-	{
-		pr_alert("FOUND G925S VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925S;
-	}
-	else if (strstr(boot_command_line, "G920K"))
-	{
-		pr_alert("FOUND G920K VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920K;
-	}
-	else if (strstr(boot_command_line, "G925K"))
-	{
-		pr_alert("FOUND G925K VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925K;
-	}
-	else if (strstr(boot_command_line, "G920L"))
-	{
-		pr_alert("FOUND G920L VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920L;
-	}
-	else if (strstr(boot_command_line, "G925L"))
-	{
-		pr_alert("FOUND G925L VARIANT");
-		variant_aif_required = NO_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925L;
-	}
-
-	/* Models below require aif_format from dtb blob */
-	else if (strstr(boot_command_line, "G920T"))
-	{
-		pr_alert("FOUND G920T VARIANT");
 		variant_aif_required = HAS_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920T;
 	}
-	else if (strstr(boot_command_line, "G925T"))
-	{
-		pr_alert("FOUND G925T VARIANT");
-		variant_aif_required = HAS_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925T;
-	}
-	else if (strstr(boot_command_line, "G920W8"))
-	{
-		pr_alert("FOUND G920W8 VARIANT");
-		variant_aif_required = HAS_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920W8;
-	}
-	else if (strstr(boot_command_line, "G925W8"))
-	{
-		pr_alert("FOUND G925W8 VARIANT");
-		variant_aif_required = HAS_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925W8;
-	}
-	else if (strstr(boot_command_line, "G920P"))
-	{
-		pr_alert("FOUND G920P VARIANT");
-		variant_aif_required = HAS_AIF;
-		variant_edge = NOT_EDGE;
-		model_type = VARDET_G920P;
-	}
-	else if (strstr(boot_command_line, "G925P"))
-	{
-		pr_alert("FOUND G925P VARIANT");
-		variant_aif_required = HAS_AIF;
-		variant_edge = IS_EDGE;
-		model_type = VARDET_G925P;
-	}
-	else
-		pr_alert("FOUND UNKNOWN VARIANT");
-
+#endif
 	parse_early_param();
 	parse_args("Booting kernel", static_command_line, __start___param,
 		   __stop___param - __start___param,
@@ -885,6 +790,8 @@ asmlinkage void __init start_kernel(void)
 
 	/* Do the rest non-__init'ed, we're now alive */
 	rest_init();
+
+	prevent_tail_call_optimization();
 }
 
 /* Call all constructor functions linked into the kernel. */
@@ -935,7 +842,7 @@ int __init_or_module do_one_initcall(initcall_t fn)
 
 	if (preempt_count() != count) {
 		sprintf(msgbuf, "preemption imbalance ");
-		preempt_count() = count;
+		preempt_count_set(count);
 	}
 	if (irqs_disabled()) {
 		strlcat(msgbuf, "disabled interrupts ", sizeof(msgbuf));
@@ -1048,7 +955,7 @@ void __init load_default_modules(void)
 static int run_init_process(const char *init_filename)
 {
 	argv_init[0] = init_filename;
-	return do_execve(init_filename,
+	return do_execve(getname_kernel(init_filename),
 		(const char __user *const __user *)argv_init,
 		(const char __user *const __user *)envp_init);
 }

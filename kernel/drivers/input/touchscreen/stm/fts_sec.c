@@ -367,8 +367,15 @@ static ssize_t store_cmd(struct device *dev, struct device_attribute *devattr,
 		return -EINVAL;
 	}
 
-	if (strlen(buf) >= CMD_STR_LEN) {		
-		printk(KERN_ERR "%s: cmd length is over (%s,%d)!!\n", __func__, buf, (int)strlen(buf));
+	if (strlen(buf) >= CMD_STR_LEN) {
+		pr_err("%s %s: cmd length(strlen(buf)) is over (%d,%s)!!\n",
+				SECLOG, __func__, (int)strlen(buf), buf);
+		return -EINVAL;
+	}
+
+	if (count >= (unsigned int)CMD_STR_LEN) {
+		pr_err("%s %s: cmd length(count) is over (%d,%s)!!\n",
+				SECLOG, __func__, (unsigned int)count, buf);
 		return -EINVAL;
 	}
 
@@ -3617,9 +3624,9 @@ static void set_rotation_status(void *device_data)
 		int status = info->cmd_param[0] % 2;
 
 		if (status)
-			fts_enable_feature(info, FTS_FEATURE_DUAL_SIDE_GESTURE, true);
+			fts_enable_feature(info, FTS_FEATURE_DUAL_SIDE_GUSTURE, true);
 		else
-			fts_enable_feature(info, FTS_FEATURE_DUAL_SIDE_GESTURE, false);
+			fts_enable_feature(info, FTS_FEATURE_DUAL_SIDE_GUSTURE, false);
 
 		snprintf(buff, sizeof(buff), "%s", "OK");
 		info->cmd_state = CMD_STATUS_OK;
@@ -4205,12 +4212,46 @@ out:
 	return size;
 }
 
+static ssize_t fts_touchkey_enabled_show(struct device *dev,
+					 struct device_attribute *attr, char *buf)
+{
+	struct fts_ts_info *info = dev_get_drvdata(dev);
+
+	return sprintf(buf, "%d\n", info->touchkeys_enabled);
+}
+
+static ssize_t fts_touchkey_enabled_store(struct device *dev,
+					  struct device_attribute *attr, const char *buf,
+					  size_t size)
+{
+	struct fts_ts_info *info = dev_get_drvdata(dev);
+	int data, ret;
+
+	ret = sscanf(buf, "%d", &data);
+	if (ret != 1) {
+		input_err(true, &info->client->dev, "%s: %d err\n",
+			  __func__, __LINE__);
+		return size;
+	}
+
+	if (data != 0 && data != 1) {
+		input_err(true, &info->client->dev, "%s: invalid cmd %x\n",
+			  __func__, data);
+		return size;
+	}
+
+	info->touchkeys_enabled = (bool)data;
+
+	return size;
+}
+
 static DEVICE_ATTR(brightness, S_IRUGO | S_IWUSR | S_IWGRP, NULL, fts_touchkey_led_control);
 static DEVICE_ATTR(touchkey_recent, S_IRUGO, touchkey_recent_strength, NULL);
 static DEVICE_ATTR(touchkey_back, S_IRUGO, touchkey_back_strength, NULL);
 static DEVICE_ATTR(touchkey_recent_raw, S_IRUGO, touchkey_recent_raw, NULL);
 static DEVICE_ATTR(touchkey_back_raw, S_IRUGO, touchkey_back_raw, NULL);
 static DEVICE_ATTR(touchkey_threshold, S_IRUGO, touchkey_threshold, NULL);
+static DEVICE_ATTR(touchkeys_enabled, 0644, fts_touchkey_enabled_show, fts_touchkey_enabled_store);
 
 static struct attribute *sec_touchkey_factory_attributes[] = {
 	&dev_attr_touchkey_recent.attr,
@@ -4219,6 +4260,7 @@ static struct attribute *sec_touchkey_factory_attributes[] = {
 	&dev_attr_touchkey_back_raw.attr,
 	&dev_attr_touchkey_threshold.attr,
 	&dev_attr_brightness.attr,
+	&dev_attr_touchkeys_enabled.attr,
 	NULL,
 };
 

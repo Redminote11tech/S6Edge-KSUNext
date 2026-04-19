@@ -1428,14 +1428,14 @@ static void s3c24xx_serial_set_termios(struct uart_port *port,
 	/* check to see if we need  to change clock source */
 
 	if (ourport->baudclk != clk) {
+		clk_prepare_enable(clk);
+
 		s3c24xx_serial_setsource(port, clk_sel);
 
 		if (!IS_ERR(ourport->baudclk)) {
 			clk_disable_unprepare(ourport->baudclk);
 			ourport->baudclk = ERR_PTR(-EINVAL);
 		}
-
-		clk_prepare_enable(clk);
 
 		ourport->baudclk = clk;
 		ourport->baudclk_rate = clk ? clk_get_rate(clk) : 0;
@@ -2192,7 +2192,7 @@ static int s3c24xx_serial_probe(struct platform_device *pdev)
 			return -ENOMEM;
 		}
 
-		ent = proc_create("log", 440, bt_log_dir, &proc_fops_btlog);
+		ent = proc_create("log", 0440, bt_log_dir, &proc_fops_btlog);
 		if (ent == NULL) {
 			pr_err("Unable to create /proc/%s/log entry\n", PROC_DIR);
 			return -ENOMEM;

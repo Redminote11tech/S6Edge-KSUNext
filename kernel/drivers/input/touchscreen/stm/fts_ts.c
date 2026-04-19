@@ -53,9 +53,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/of_gpio.h>
 #include <linux/sec_sysfs.h>
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-#include <linux/variant_detection.h>
-#endif
+
 #ifdef CONFIG_TRUSTONIC_TRUSTED_UI
 #include <linux/trustedui.h>
 #endif
@@ -73,6 +71,11 @@
 #endif
 #include <linux/input/mt.h>
 #include "fts_ts.h"
+
+#ifdef CONFIG_FB
+#include <linux/notifier.h>
+#include <linux/fb.h>
+#endif
 
 #ifdef CONFIG_TOUCHSCREEN_DOUBLETAP2WAKE
 #include <linux/input/doubletap2wake.h>
@@ -759,6 +762,7 @@ static int fts_init(struct fts_ts_info *info)
 
 #ifdef FTS_SUPPORT_TOUCH_KEY
 	info->tsp_keystatus = 0x00;
+	info->touchkeys_enabled = true;
 #endif
 
 #ifdef FTS_SUPPORT_2NDSCREEN
@@ -880,6 +884,11 @@ static unsigned char fts_event_handler_type_b(struct fts_ts_info *info,
 		case EVENTID_MSKEY:
 			if (info->board->support_mskey) {
 				unsigned char input_keys;
+
+				if (!info->touchkeys_enabled) {
+					fts_release_all_key(info);
+					break;
+				}
 
 				input_keys = data[2 + EventNum * FTS_EVENT_SIZE];
 
@@ -1723,31 +1732,12 @@ static int fts_parse_dt(struct i2c_client *client)
 	/* Optional parmeters(those values are not mandatory)
 	 * do not return error value even if fail to get the value
 	 */
-
-
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-	if (variant_edge == NOT_EDGE) {
-		/* read Flat model device tree entries */		
-		of_property_read_string(np, "stm,firmware_name", &pdata->firmware_name);
-		if (of_property_read_string_index(np, "stm,project_name", 0, &pdata->project_name))
-			tsp_debug_dbg(true, dev, "skipped to get project_name property\n");
-		if (of_property_read_string_index(np, "stm,project_name", 1, &pdata->model_name))
-			tsp_debug_dbg(true, dev, "skipped to get model_name property\n");
-	} else {
-		/* read Edge model device tree entries */
-		if (of_property_read_string_index(np, "stm,project_name_E", 0, &pdata->project_name))
-			tsp_debug_dbg(true, dev, "skipped to get project_name property\n");
-		if (of_property_read_string_index(np, "stm,project_name_E", 1, &pdata->model_name))
-			tsp_debug_dbg(true, dev, "skipped to get model_name property\n");
-	}
-#else
 	of_property_read_string(np, "stm,firmware_name", &pdata->firmware_name);
 
 	if (of_property_read_string_index(np, "stm,project_name", 0, &pdata->project_name))
 		tsp_debug_dbg(true, dev, "skipped to get project_name property\n");
 	if (of_property_read_string_index(np, "stm,project_name", 1, &pdata->model_name))
 		tsp_debug_dbg(true, dev, "skipped to get model_name property\n");
-#endif
 
 	pdata->max_width = 28;
 	pdata->support_hover = true;
@@ -1755,34 +1745,7 @@ static int fts_parse_dt(struct i2c_client *client)
 #ifdef FTS_SUPPORT_TA_MODE
 	pdata->register_cb = fts_tsp_register_callback;
 #endif
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-#ifdef FTS_SUPPORT_TOUCH_KEY
-	if (variant_edge == IS_EDGE) {
-		if (of_property_read_u32(np, "stm,num_touchkey", &pdata->num_touchkey))
-			tsp_debug_dbg(true, dev, "skipped to get num_touchkey property\n");
-		else {
-#ifdef FTS_SUPPORT_SIDE_GESTURE
-			pdata->support_sidegesture = true;
-#endif
-			pdata->support_mskey = true;
-			pdata->touchkey = fts_touchkeys;
-		
-			if (of_property_read_string(np, "stm,regulator_tk_led", &pdata->regulator_tk_led))
-				tsp_debug_dbg(true, dev, "skipped to get regulator_tk_led name property\n");
-			else
-				pdata->led_power = fts_led_power_ctrl;
-		}
-	} else {
-#ifdef FTS_SUPPORT_SIDE_GESTURE
-		pdata->support_sidegesture = true;
-#endif
-		pdata->support_mskey = true;
-		pdata->touchkey = fts_touchkeys;
 
-		pdata->led_power = fts_led_power_ctrl;
-	}
-#endif
-#else
 #ifdef FTS_SUPPORT_TOUCH_KEY
 	if (of_property_read_u32(np, "stm,num_touchkey", &pdata->num_touchkey))
 		tsp_debug_dbg(true, dev, "skipped to get num_touchkey property\n");
@@ -1798,7 +1761,6 @@ static int fts_parse_dt(struct i2c_client *client)
 		else
 			pdata->led_power = fts_led_power_ctrl;
 	}
-#endif
 #endif
 
 	pdata->panel_revision = (lcdtype & 0xF000) >> 12;
@@ -1928,6 +1890,12 @@ static int fts_setup_drv_data(struct i2c_client *client)
 #ifdef CONFIG_BATTERY_SAMSUNG
 extern unsigned int lpcharge;
 #endif
+
+#ifdef CONFIG_FB
+static int fb_notifier_callback(struct notifier_block *self,
+	unsigned long event, void *data);
+#endif
+
 static int fts_probe(struct i2c_client *client, const struct i2c_device_id *idp)
 {
 	int retval;
@@ -2174,6 +2142,12 @@ static int fts_probe(struct i2c_client *client, const struct i2c_device_id *idp)
 #endif
 #endif
 
+#ifdef CONFIG_FB
+	info->fb_notif.notifier_call = fb_notifier_callback;
+	if (fb_register_client(&info->fb_notif))
+		pr_err("%s: could not create fb notifier\n", __func__);
+#endif
+
 	device_init_wakeup(&client->dev, true);
 
 	return 0;
@@ -2255,9 +2229,13 @@ static int fts_remove(struct i2c_client *client)
 
 	info->board->power(info, false);
 
-	pm_qos_remove_request(&info->pm_qos_req);
+#ifdef CONFIG_FB
+	fb_unregister_client(&info->fb_notif);
+#endif
 
 	kfree(info);
+
+	pm_qos_remove_request(&info->pm_qos_req);
 
 	return 0;
 }
@@ -2679,7 +2657,7 @@ static int fts_stop_device(struct fts_ts_info *info)
 
 #ifdef FTS_SUPPORT_SIDE_GESTURE
 		if (info->board->support_sidegesture) {
-			fts_enable_feature(info, FTS_FEATURE_SIDE_GESTURE, true);
+			fts_enable_feature(info, FTS_FEATURE_SIDE_GUSTURE, true);
 			fts_delay(20);
 		}
 #endif
@@ -2826,6 +2804,39 @@ static void fts_shutdown(struct i2c_client *client)
 		 info->board->led_power(info, false);
 #endif
 }
+
+#ifdef CONFIG_FB
+static int fb_notifier_callback(struct notifier_block *self,
+				unsigned long event, void *data)
+{
+	struct fb_event *evdata = data;
+	struct fts_ts_info *tc_data = container_of(self, struct fts_ts_info, fb_notif);
+
+	if (evdata && evdata->data && event == FB_EVENT_BLANK) {
+		int *blank = evdata->data;
+		switch (*blank) {
+		case FB_BLANK_UNBLANK:
+		case FB_BLANK_NORMAL:
+		case FB_BLANK_VSYNC_SUSPEND:
+		case FB_BLANK_HSYNC_SUSPEND:
+		        fts_input_open(tc_data->input_dev);
+			break;
+		case FB_BLANK_POWERDOWN:
+		#ifdef CONFIG_TOUCHSCREEN_DOUBLETAP2WAKE
+			if(!dt2w_is_enabled()){
+				fts_input_close(tc_data->input_dev);
+				break;
+			}
+		#endif
+		default:
+			/* Don't handle what we don't understand */
+			break;
+		}
+	}
+
+	return 0;
+}
+#endif
 
 void fts_recovery_cx(struct fts_ts_info *info)
 {

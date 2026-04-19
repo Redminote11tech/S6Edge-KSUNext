@@ -18,14 +18,11 @@
 #include <linux/input.h>
 #include <linux/delay.h>
 #include <linux/wakelock.h>
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
-#include <linux/antenna_switch.h>
-#else
 #if (defined CONFIG_SWITCH_ANTENNA_EARJACK \
 	 || defined CONFIG_SWITCH_ANTENNA_EARJACK_IF) \
+	 || (defined(CONFIG_BOARD_7420_UNIFY)) \
 	 && (!defined CONFIG_SEC_FACTORY)
 #include <linux/antenna_switch.h>
-#endif
 #endif
 #include <linux/mfd/arizona/registers.h>
 #include <linux/mfd/arizona/core.h>
@@ -35,7 +32,7 @@
 #include <sound/pcm_params.h>
 #include <sound/initval.h>
 
-#include <mach/exynos-audio.h>
+#include <soc/samsung/exynos-audio.h>
 
 #include "i2s.h"
 #include "i2s-regs.h"
@@ -55,9 +52,11 @@
 #endif
 
 #include <sound/samsung_audio_debugfs.h>
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
+
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 #include <linux/variant_detection.h>
 #endif
+
 /* PACIFIC use CLKOUT from AP */
 #define PACIFIC_MCLK_FREQ	24000000
 #define PACIFIC_AUD_PLL_FREQ	393216018
@@ -260,7 +259,8 @@ void pacific_arizona_hpdet_cb(unsigned int meas)
 		jack_det = 1;
 
 	dev_info(the_codec->dev, "%s(%d) meas(%d)\n", __func__, jack_det, meas);
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
+
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 	if (variant_aif_required == NO_AIF)
 		/* Notify jack condition to other devices */
 		antenna_switch_work_earjack(jack_det);
@@ -272,6 +272,7 @@ void pacific_arizona_hpdet_cb(unsigned int meas)
 	antenna_switch_work_earjack(jack_det);
 #endif
 #endif
+
 	num_hp_gain_table = (int) ARRAY_SIZE(hp_gain_table);
 	for (i = 0; i < num_hp_gain_table; i++) {
 		if (meas < hp_gain_table[i].min || meas > hp_gain_table[i].max)
@@ -296,7 +297,7 @@ void pacific_arizona_micd_cb(bool mic)
 	priv->ear_mic = mic;
 	dev_info(the_codec->dev, "%s: ear_mic = %d\n", __func__, priv->ear_mic);
 }
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
+
 void pacific_update_impedance_table(struct device_node *np)
 {
 	int len = ARRAY_SIZE(hp_gain_table);
@@ -307,10 +308,11 @@ void pacific_update_impedance_table(struct device_node *np)
 	if (!the_codec)
 		return;
 
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 	if (variant_aif_required == HAS_AIF) {
 		if (!of_property_read_u32_array(np, "imp_table", data, (len * 3))) {
 			dev_info(the_codec->dev, "%s: data from DT\n", __func__);
-	
+
 			for (i = 0; i < len; i++) {
 				hp_gain_table[i].min = data[i * 3];
 				hp_gain_table[i].max = data[(i * 3) + 1];
@@ -318,40 +320,17 @@ void pacific_update_impedance_table(struct device_node *np)
 			}
 		}
 	}
-
-	if (!of_property_read_u32(np, "imp_shift", &shift)) {
-		dev_info(the_codec->dev, "%s: shift = %d\n", __func__, shift);
-
-		for (i = 0; i < len; i++) {
-			if (hp_gain_table[i].min != 0)
-				hp_gain_table[i].min += shift;
-			if ((hp_gain_table[i].max + shift) < INT_MAX)
-				hp_gain_table[i].max += shift;
-		}
-	}
-}
 #else
-void pacific_update_impedance_table(struct device_node *np)
-{
-	int len = ARRAY_SIZE(hp_gain_table);
-	u32 data[len * 3];
-	int i, shift;
+	if (!of_property_read_u32_array(np, "imp_table", data, (len * 3))) {
+		dev_info(the_codec->dev, "%s: data from DT\n", __func__);
 
-	WARN_ON(!the_codec);
-	if (!the_codec)
-		return;
-
-	if (variant_aif_required == HAS_AIF) {
-		if (!of_property_read_u32_array(np, "imp_table", data, (len * 3))) {
-			dev_info(the_codec->dev, "%s: data from DT\n", __func__);
-	
-			for (i = 0; i < len; i++) {
-				hp_gain_table[i].min = data[i * 3];
-				hp_gain_table[i].max = data[(i * 3) + 1];
-				hp_gain_table[i].gain = data[(i * 3) + 2];
-			}
+		for (i = 0; i < len; i++) {
+			hp_gain_table[i].min = data[i * 3];
+			hp_gain_table[i].max = data[(i * 3) + 1];
+			hp_gain_table[i].gain = data[(i * 3) + 2];
 		}
 	}
+#endif
 
 	if (!of_property_read_u32(np, "imp_shift", &shift)) {
 		dev_info(the_codec->dev, "%s: shift = %d\n", __func__, shift);
@@ -364,7 +343,7 @@ void pacific_update_impedance_table(struct device_node *np)
 		}
 	}
 }
-#endif
+
 static int arizona_put_impedance_volsw(struct snd_kcontrol *kcontrol,
 			       struct snd_ctl_elem_value *ucontrol)
 {
@@ -1577,7 +1556,7 @@ static struct snd_soc_dai_link pacific_wm1840_dai[] = {
 	},
 #endif
 };
-#ifndef CONFIG_DONT_UNIFY_ME_PLS
+
 static int pacific_of_get_pdata(struct snd_soc_card *card)
 {
 	struct device_node *pdata_np;
@@ -1606,56 +1585,19 @@ static int pacific_of_get_pdata(struct snd_soc_card *card)
 	priv->seamless_voicewakeup =
 		of_property_read_bool(pdata_np, "seamless_voicewakeup");
 
+#if (defined(CONFIG_BOARD_7420_UNIFY))
 	if (variant_aif_required == HAS_AIF) {
 		of_property_read_u32_array(pdata_np, "aif_format",
 			priv->aif_format, ARRAY_SIZE(priv->aif_format));
 		of_property_read_u32_array(pdata_np, "aif_format_tdm",
 			priv->aif_format_tdm, ARRAY_SIZE(priv->aif_format_tdm));
 	} else {
-		priv->aif_format[0] =  SND_SOC_DAIFMT_I2S
-					| SND_SOC_DAIFMT_NB_NF
-					| SND_SOC_DAIFMT_CBM_CFM;
-		priv->aif_format[1] =  SND_SOC_DAIFMT_I2S
-					| SND_SOC_DAIFMT_NB_NF
-					| SND_SOC_DAIFMT_CBS_CFS;
-		priv->aif_format[2] =  SND_SOC_DAIFMT_I2S
-					| SND_SOC_DAIFMT_NB_NF
-					| SND_SOC_DAIFMT_CBM_CFM;
-	}
-	return 0;
-}
 #else
-static int pacific_of_get_pdata(struct snd_soc_card *card)
-{
-	struct device_node *pdata_np;
-	struct arizona_machine_priv *priv = card->drvdata;
-	int ret;
-
-	pdata_np = of_find_node_by_path("/audio_pdata");
-	if (!pdata_np) {
-		dev_err(card->dev,
-			"Property 'samsung,audio-pdata' missing or invalid\n");
-		return -EINVAL;
-	}
-
-	priv->mic_bias_gpio = of_get_named_gpio(pdata_np, "mic_bias_gpio", 0);
-
-	if (gpio_is_valid(priv->mic_bias_gpio)) {
-		ret = gpio_request(priv->mic_bias_gpio, "MICBIAS_EN_AP");
-		if (ret)
-			dev_err(card->dev, "Failed to request gpio: %d\n", ret);
-
-		gpio_direction_output(priv->mic_bias_gpio, 0);
-	}
-
-	pacific_update_impedance_table(pdata_np);
-
-	priv->seamless_voicewakeup =
-		of_property_read_bool(pdata_np, "seamless_voicewakeup");
-
 	ret = of_property_read_u32_array(pdata_np, "aif_format",
 			priv->aif_format, ARRAY_SIZE(priv->aif_format));
+
 	if (ret == -EINVAL) {
+#endif
 		priv->aif_format[0] =  SND_SOC_DAIFMT_I2S
 					| SND_SOC_DAIFMT_NB_NF
 					| SND_SOC_DAIFMT_CBM_CFM;
@@ -1667,12 +1609,13 @@ static int pacific_of_get_pdata(struct snd_soc_card *card)
 					| SND_SOC_DAIFMT_CBM_CFM;
 	}
 
+#if (!defined(CONFIG_BOARD_7420_UNIFY))
 	of_property_read_u32_array(pdata_np, "aif_format_tdm",
 			priv->aif_format_tdm, ARRAY_SIZE(priv->aif_format_tdm));
+#endif
 
 	return 0;
 }
-#endif
 
 static void get_voicetrigger_dump(struct snd_soc_card *card)
 {

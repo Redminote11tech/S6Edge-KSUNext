@@ -48,12 +48,9 @@ config CPU_IDLE_CALXEDA
 	help
 	  Select this to enable cpuidle on Calxeda processors.
 
-config CPU_IDLE_EXYNOS
-	bool "CPU Idle Driver for Exynos processors"
-	depends on ARCH_EXYNOS && OF_IDLE_STATES
-	default n
-	help
-	  Select this to enable cpuidle on Exynos processors.
+config CPU_IDLE_STOP_IDLE_DURING_HOTPLUG
+	bool "Stop idle during hotplug in/out"
+	depends on CPU_IDLE && HOTPLUG_CPU
 
 menu "ARM64 CPU Idle Drivers"
 depends on ARM64

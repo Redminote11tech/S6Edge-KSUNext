@@ -9,7 +9,7 @@
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
  */
-#define DEBUG
+/* #define DEBUG */
 
 #include <linux/mfd/max77833-private.h>
 #include <linux/debugfs.h>
@@ -34,11 +34,6 @@ extern bool slate_mode_state;
 
 #define ENABLE 1
 #define DISABLE 0
-
-#ifndef CONFIG_BATTERY_CONTROL && ifndef CONFIG_CHARGER_MAX77843
-int SIOP_INPUT_LIMIT_CURRENT = 1200;
-int SIOP_CHARGING_LIMIT_CURRENT = 1000;
-#endif
 
 static enum power_supply_property max77833_charger_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
@@ -2059,11 +2054,11 @@ static void wpc_detect_work(struct work_struct *work)
 		if (!charger->is_charging)
 			max77833_set_charger_state(charger, false);
 
-			value.intval = 0;
-			psy_do_property("wireless", set,
-					POWER_SUPPLY_PROP_ONLINE, value);
-			pr_info("%s: wpc deactivated, set V_INT as PD\n",
-					__func__);
+		value.intval = 0;
+		psy_do_property("wireless", set,
+				POWER_SUPPLY_PROP_ONLINE, value);
+		pr_info("%s: wpc deactivated, set V_INT as PD\n",
+				__func__);
 	}
 
 	pr_info("%s: w(%d to %d)\n", __func__,
@@ -2384,10 +2379,6 @@ static irqreturn_t max77833_aicl_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-#if defined(CONFIG_BATTERY_CONTROL) && !defined(CONFIG_CHARGER_MAX77843)
-bool unstable_power_detection = true;
-#endif
-
 static void max77833_chgin_isr_work(struct work_struct *work)
 {
 	struct max77833_charger_data *charger = container_of(work,
@@ -2425,12 +2416,7 @@ static void max77833_chgin_isr_work(struct work_struct *work)
 			stable_count++;
 		else
 			stable_count = 0;
-#if defined(CONFIG_BATTERY_CONTROL) && !defined(CONFIG_CHARGER_MAX77843)
-		if (stable_count > 10 || !unstable_power_detection) {
-#else
 		if (stable_count > 10) {
-#endif
-
 #if defined(CONFIG_VBUS_NOTIFIER)
 			switch (chgin_dtls) {
 					case 0x03:

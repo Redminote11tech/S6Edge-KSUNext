@@ -29,6 +29,7 @@
 
 #include "mali_kbase_pm_always_on.h"
 #include "mali_kbase_pm_coarse_demand.h"
+#include "mali_kbase_pm_adaptive.h"
 #include "mali_kbase_pm_demand.h"
 #if !MALI_CUSTOMER_RELEASE
 #include "mali_kbase_pm_demand_always_powered.h"
@@ -130,6 +131,7 @@ union kbase_pm_policy_data {
 	struct kbasep_pm_policy_always_on always_on;
 	struct kbasep_pm_policy_coarse_demand coarse_demand;
 	struct kbasep_pm_policy_demand demand;
+	struct kbasep_pm_policy_adaptive adaptive;
 #if !MALI_CUSTOMER_RELEASE
 	struct kbasep_pm_policy_demand_always_powered demand_always_powered;
 	struct kbasep_pm_policy_fast_start fast_start;
@@ -154,7 +156,8 @@ union kbase_pm_ca_policy_data {
  * @pm_current_policy: The policy that is currently actively controlling the
  *                     power state.
  * @ca_policy_data:    Private data for current CA policy
- * @pm_policy_data:    Private data for current PM policy
+ * @pm_policy_data:    Private data for current PM policy. This is automatically
+ *                     zeroed when a policy change occurs.
  * @ca_in_transition:  Flag indicating when core availability policy is
  *                     transitioning cores. The core availability policy must
  *                     set this when a change in core availability is occurring.
@@ -334,6 +337,7 @@ enum kbase_pm_policy_id {
 	KBASE_PM_POLICY_ID_DEMAND = 1,
 	KBASE_PM_POLICY_ID_ALWAYS_ON,
 	KBASE_PM_POLICY_ID_COARSE_DEMAND,
+	KBASE_PM_POLICY_ID_ADAPTIVE,
 #if !MALI_CUSTOMER_RELEASE
 	KBASE_PM_POLICY_ID_DEMAND_ALWAYS_POWERED,
 	KBASE_PM_POLICY_ID_FAST_START
@@ -341,6 +345,34 @@ enum kbase_pm_policy_id {
 };
 
 typedef u32 kbase_pm_policy_flags;
+
+/**
+ * enum kbase_pm_policy_event - PM Policy event ID
+ */
+
+enum kbase_pm_policy_event {
+	/**
+	 * @KBASE_PM_POLICY_EVENT_IDLE: Indicates that the GPU power state
+	 * model has determined that the GPU has gone idle.
+	 */
+	KBASE_PM_POLICY_EVENT_IDLE,
+	/**
+	 * @KBASE_PM_POLICY_EVENT_POWER_ON: Indicates that the GPU state model
+	 * is preparing to power on the GPU.
+	 */
+	KBASE_PM_POLICY_EVENT_POWER_ON,
+	/**
+	 * @KBASE_PM_POLICY_EVENT_TIMER_HIT: Indicates that the GPU became
+	 * active while the Shader Tick Timer was holding the GPU in a powered
+	 * on state.
+	 */
+	KBASE_PM_POLICY_EVENT_TIMER_HIT,
+	/**
+	 * @KBASE_PM_POLICY_EVENT_TIMER_MISS: Indicates that the GPU did not
+	 * become active before the Shader Tick Timer timeout occurred.
+	 */
+	KBASE_PM_POLICY_EVENT_TIMER_MISS,
+};
 
 /**
  * struct kbase_pm_policy - Power policy structure.
@@ -354,6 +386,9 @@ typedef u32 kbase_pm_policy_flags;
  * @get_core_mask:      Function called to get the current shader core mask
  * @get_core_active:    Function called to get the current overall GPU power
  *                      state
+ * @handle_event:       Function called when a PM policy event occurs. Should be
+ *                      set to NULL if the power policy doesn't require any
+ *                      event notifications.
  * @flags:              Field indicating flags for this policy
  * @id:                 Field indicating an ID for this policy. This is not
  *                      necessarily the same as its index in the list returned
@@ -413,6 +448,16 @@ struct kbase_pm_policy {
 	 * Return: true if the GPU should be powered, false otherwise
 	 */
 	bool (*get_core_active)(struct kbase_device *kbdev);
+	
+	/**
+	 * Function called when a power event occurs
+	 *
+	 * @kbdev: The kbase device structure for the device (must be a
+	 *         valid pointer)
+	 * @event: The id of the power event that has occurred
+	 */
+	 void (*handle_event)(struct kbase_device *kbdev,
+		enum kbase_pm_policy_event event);
 
 	kbase_pm_policy_flags flags;
 	enum kbase_pm_policy_id id;

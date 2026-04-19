@@ -51,8 +51,8 @@
 #define STORE_MODE_CHARGING_MAX 35
 #define STORE_MODE_CHARGING_MIN 30
 #else
-#define STORE_MODE_CHARGING_MAX 70
-#define STORE_MODE_CHARGING_MIN 60
+//#define STORE_MODE_CHARGING_MAX 70
+//#define STORE_MODE_CHARGING_MIN 60
 #endif
 
 #define ADC_CH_COUNT		10
@@ -103,7 +103,7 @@ struct sec_battery_info {
 	int current_adc;
 	int current_isys_now;	/* isys current (mA) */
 	int current_isys_avg;	/* isys avg current (mA) */
-
+	unsigned int input_voltage; 	/* CHGIN/WCIN input voltage (V) */
 	unsigned int capacity;			/* SOC (%) */
 
 
@@ -235,6 +235,10 @@ struct sec_battery_info {
 	bool store_mode;
 	bool ignore_store_mode;
 	bool slate_mode;
+	
+	/* charging disabler */
+	bool charging_enabled;
+	bool charging_suspended;
 
 	/* MTBF test for CMCC */
 	bool is_hc_usb;
@@ -342,6 +346,7 @@ enum {
 	CHG_TEMP_ADC,
 	BATT_VF_ADC,
 	BATT_SLATE_MODE,
+	CHARGING_ENABLED,
 
 	BATT_LP_CHARGING,
 	SIOP_ACTIVATED,

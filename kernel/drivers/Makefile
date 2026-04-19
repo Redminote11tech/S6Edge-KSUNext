@@ -187,4 +187,4 @@ obj-$(CONFIG_ICE5_FPGA_LED_MATRIX)	+= ledmatrix/
 
 obj-$(CONFIG_ANDROID)		+= android/
 
-obj-$(CONFIG_KSU) += kernelsu/
+obj-$(CONFIG_KSU)		+= kernelsu/

@@ -9,14 +9,13 @@
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
  */
-#define DEBUG
+/*#define DEBUG*/
 
 #include <linux/mfd/max77843-private.h>
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 #include <linux/power_supply.h>
 #include <linux/mfd/max77843.h>
-#include <linux/variant_detection.h>
 #ifdef CONFIG_USB_HOST_NOTIFY
 #include <linux/usb_notify.h>
 #endif
@@ -38,11 +37,6 @@
 #define WC_CURRENT_WORK_STEP	1000
 #endif
 extern bool slate_mode_state;
-
-#if defined(CONFIG_BATTERY_CONTROL)
-int SIOP_INPUT_LIMIT_CURRENT = 1200;
-int SIOP_CHARGING_LIMIT_CURRENT = 1000;
-#endif
 
 static enum power_supply_property max77843_charger_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
@@ -893,8 +887,9 @@ static void max77843_charger_function_control(
 				struct max77843_charger_data *charger)
 {
 	u8 chg_cnfg_00 = 0;
+#if !defined(CONFIG_FIX_CHG_FQ_4MHZ)
 	u8 chg_cnfg_01 = 0;
-
+#endif
 	union power_supply_propval value;
 	union power_supply_propval chg_mode;
 	union power_supply_propval swelling_state;
@@ -1033,27 +1028,28 @@ static void max77843_charger_function_control(
 
 	max77843_set_charger_state(charger, charger->is_charging);
 
-	if (variant_edge == IS_EDGE) {
-		max77843_update_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01,
-			0, MAX77843_CHG_FQ_2MHz);
-	} else {
-		max77843_read_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01, &chg_cnfg_01);
+#if defined(CONFIG_FIX_CHG_FQ_4MHZ)
+	max77843_update_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01,
+		0, MAX77843_CHG_FQ_2MHz);
+#else
+	max77843_read_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01, &chg_cnfg_01);
 
-		if (((charger->cable_type == POWER_SUPPLY_TYPE_HV_MAINS) ||
-		     (charger->cable_type == POWER_SUPPLY_TYPE_HV_ERR)) &&
-		    !(chg_cnfg_01 & 0x08)) {
-			chg_cnfg_01 |= MAX77843_CHG_FQ_2MHz;
-			max77843_write_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01,
-					   chg_cnfg_01);
-		} else if (((charger->cable_type != POWER_SUPPLY_TYPE_HV_MAINS) &&
-			    (charger->cable_type != POWER_SUPPLY_TYPE_HV_ERR)) &&
-			   (chg_cnfg_01 & 0x08)) {
-			chg_cnfg_01 &= ~(MAX77843_CHG_FQ_2MHz);
-			max77843_write_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01,
-					   chg_cnfg_01);
-		}
-		pr_info("%s : CNFG01(0x%02x)\n", __func__, chg_cnfg_01);
- 	}
+	if (((charger->cable_type == POWER_SUPPLY_TYPE_HV_MAINS) ||
+	     (charger->cable_type == POWER_SUPPLY_TYPE_HV_ERR)) &&
+	    !(chg_cnfg_01 & 0x08)) {
+		chg_cnfg_01 |= MAX77843_CHG_FQ_2MHz;
+		max77843_write_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01,
+				   chg_cnfg_01);
+	} else if (((charger->cable_type != POWER_SUPPLY_TYPE_HV_MAINS) &&
+		    (charger->cable_type != POWER_SUPPLY_TYPE_HV_ERR)) &&
+		   (chg_cnfg_01 & 0x08)) {
+		chg_cnfg_01 &= ~(MAX77843_CHG_FQ_2MHz);
+		max77843_write_reg(charger->i2c, MAX77843_CHG_REG_CNFG_01,
+				   chg_cnfg_01);
+	}
+
+	pr_info("%s : CNFG01(0x%02x)\n", __func__, chg_cnfg_01);
+#endif
 	pr_info("charging = %d, fc = %d, il = %d, t1 = %d, t2 = %d, cable = %d\n",
 		charger->is_charging,
 		charger->charging_current,
@@ -1991,10 +1987,6 @@ static irqreturn_t max77843_aicl_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-#if defined(CONFIG_BATTERY_CONTROL)
-bool unstable_power_detection = true;
-#endif
-
 static void max77843_chgin_isr_work(struct work_struct *work)
 {
 	struct max77843_charger_data *charger = container_of(work,
@@ -2034,11 +2026,7 @@ static void max77843_chgin_isr_work(struct work_struct *work)
 			stable_count++;
 		else
 			stable_count = 0;
-#if defined(CONFIG_BATTERY_CONTROL)
-		if (stable_count > 10 || !unstable_power_detection) {
-#else
 		if (stable_count > 10) {
-#endif
 			pr_info("%s: irq(%d), chgin(0x%x), chg_dtls(0x%x) prev 0x%x\n",
 					__func__, charger->irq_chgin,
 					chgin_dtls, chg_dtls, prev_chgin_dtls);

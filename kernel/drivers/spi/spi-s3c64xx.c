@@ -34,12 +34,11 @@
 #include <linux/of_gpio.h>
 
 #include <linux/platform_data/spi-s3c64xx.h>
-#include <mach/exynos-fimc-is.h>
+#include <exynos-fimc-is.h>
+
 #include <linux/pinctrl/pinctrl-samsung.h>
 
-#if defined(CONFIG_S3C_DMA) || defined(CONFIG_SAMSUNG_DMADEV)
 #include <linux/dma/dma-pl330.h>
-#endif
 
 #include <mach/exynos-pm.h>
 
@@ -49,9 +48,7 @@
 #undef CONFIG_ESE_SECURE_ENABLE
 #endif
 
-#ifdef CONFIG_EXYNOS_SPI_RESET_DURING_DSTOP
 static LIST_HEAD(drvdata_list);
-#endif
 
 #define MAX_SPI_PORTS		8
 #define SPI_AUTOSUSPEND_TIMEOUT		(100)
@@ -319,7 +316,6 @@ static void s3c64xx_spi_dmacb(void *data)
 	spin_unlock_irqrestore(&sdd->lock, flags);
 }
 
-#if defined(CONFIG_S3C_DMA) || defined(CONFIG_SAMSUNG_DMADEV)
 /* FIXME: remove this section once arch/arm/mach-s3c64xx uses dmaengine */
 
 static struct s3c2410_dma_client s3c64xx_spi_dma_client = {
@@ -411,7 +407,9 @@ static int s3c64xx_spi_prepare_transfer(struct spi_master *spi)
 {
 	struct s3c64xx_spi_driver_data *sdd = spi_master_get_devdata(spi);
 	struct s3c64xx_spi_info *sci = sdd->cntrlr_info;
+#ifdef CONFIG_PM_RUNTIME
 	int ret;
+#endif
 
 #ifndef CONFIG_PM_RUNTIME
 	if (sci->dma_mode == DMA_MODE) {
@@ -421,9 +419,11 @@ static int s3c64xx_spi_prepare_transfer(struct spi_master *spi)
 	}
 #endif
 
+#ifdef CONFIG_PM_RUNTIME
 	ret = pm_runtime_get_sync(&sdd->pdev->dev);
 	if(ret < 0)
 		return ret;
+#endif
 
 	if (sci->need_hw_init)
 		s3c64xx_spi_hwinit(sdd, sdd->port_id);
@@ -434,7 +434,9 @@ static int s3c64xx_spi_prepare_transfer(struct spi_master *spi)
 static int s3c64xx_spi_unprepare_transfer(struct spi_master *spi)
 {
 	struct s3c64xx_spi_driver_data *sdd = spi_master_get_devdata(spi);
+#ifdef CONFIG_PM_RUNTIME
 	int ret;
+#endif
 
 #ifndef CONFIG_PM_RUNTIME
 	struct s3c64xx_spi_info *sci = sdd->cntrlr_info;
@@ -452,13 +454,17 @@ static int s3c64xx_spi_unprepare_transfer(struct spi_master *spi)
 		sdd->ops->release((enum dma_ch)sdd->tx_dma.ch,
 						&s3c64xx_spi_dma_client);
 	#endif
+		sdd->rx_dma.ch = NULL;
+		sdd->tx_dma.ch = NULL;
 	}
 #endif
 
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_mark_last_busy(&sdd->pdev->dev);
 	ret = pm_runtime_put_autosuspend(&sdd->pdev->dev);
 	if(ret < 0)
 		return ret;
+#endif
 
 	return 0;
 }
@@ -472,137 +478,6 @@ static void s3c64xx_spi_dma_stop(struct s3c64xx_spi_driver_data *sdd,
 	sdd->ops->stop((enum dma_ch)dma->ch);
 #endif
 }
-
-static void s3c64xx_dma_debug(struct s3c64xx_spi_driver_data *sdd,
-				 struct s3c64xx_spi_dma_data *dma)
-{
-#ifdef CONFIG_ARM64
-	sdd->ops->debug((unsigned long)dma->ch);
-#else
-	sdd->ops->debug((enum dma_ch)dma->ch);
-#endif
-}
-#
-#else
-
-static void prepare_dma(struct s3c64xx_spi_dma_data *dma,
-					unsigned len, dma_addr_t buf)
-{
-	struct s3c64xx_spi_driver_data *sdd;
-	struct dma_slave_config config;
-	struct scatterlist sg;
-	struct dma_async_tx_descriptor *desc;
-
-	if (dma->direction == DMA_DEV_TO_MEM) {
-		sdd = container_of((void *)dma,
-			struct s3c64xx_spi_driver_data, rx_dma);
-		config.direction = dma->direction;
-		config.src_addr = sdd->sfr_start + S3C64XX_SPI_RX_DATA;
-		config.src_addr_width = sdd->cur_bpw / 8;
-		config.src_maxburst = 1;
-		dmaengine_slave_config(dma->ch, &config);
-	} else {
-		sdd = container_of((void *)dma,
-			struct s3c64xx_spi_driver_data, tx_dma);
-		config.direction = dma->direction;
-		config.dst_addr = sdd->sfr_start + S3C64XX_SPI_TX_DATA;
-		config.dst_addr_width = sdd->cur_bpw / 8;
-		config.dst_maxburst = 1;
-		dmaengine_slave_config(dma->ch, &config);
-	}
-
-	sg_init_table(&sg, 1);
-	sg_dma_len(&sg) = len;
-	sg_set_page(&sg, pfn_to_page(PFN_DOWN(buf)),
-		    len, offset_in_page(buf));
-	sg_dma_address(&sg) = buf;
-
-	desc = dmaengine_prep_slave_sg(dma->ch,
-		&sg, 1, dma->direction, DMA_PREP_INTERRUPT);
-
-	desc->callback = s3c64xx_spi_dmacb;
-	desc->callback_param = dma;
-
-	dmaengine_submit(desc);
-	dma_async_issue_pending(dma->ch);
-}
-
-static int s3c64xx_spi_prepare_transfer(struct spi_master *spi)
-{
-	struct s3c64xx_spi_driver_data *sdd = spi_master_get_devdata(spi);
-	struct s3c64xx_spi_info *sci = sdd->cntrlr_info;
-	dma_filter_fn filter = sdd->cntrlr_info->filter;
-	struct device *dev = &sdd->pdev->dev;
-	dma_cap_mask_t mask;
-	int ret;
-
-	if (sci->dma_mode != DMA_MODE) {
-		ret = pm_runtime_get_sync(&sdd->pdev->dev);
-		if (ret < 0) {
-			dev_err(dev, "Failed to enable device: %d\n", ret);
-			return ret;
-		}
-		return 0;
-	}
-
-	dma_cap_zero(mask);
-	dma_cap_set(DMA_SLAVE, mask);
-
-	/* Acquire DMA channels */
-	sdd->rx_dma.ch = dma_request_slave_channel_compat(mask, filter,
-				(void *)sdd->rx_dma.dmach, dev, "rx");
-	if (!sdd->rx_dma.ch) {
-		dev_err(dev, "Failed to get RX DMA channel\n");
-		ret = -EBUSY;
-		goto out;
-	}
-
-	sdd->tx_dma.ch = dma_request_slave_channel_compat(mask, filter,
-				(void *)sdd->tx_dma.dmach, dev, "tx");
-	if (!sdd->tx_dma.ch) {
-		dev_err(dev, "Failed to get TX DMA channel\n");
-		ret = -EBUSY;
-		goto out_rx;
-	}
-
-	ret = pm_runtime_get_sync(&sdd->pdev->dev);
-	if (ret < 0) {
-		dev_err(dev, "Failed to enable device: %d\n", ret);
-		goto out_tx;
-	}
-
-	return 0;
-
-out_tx:
-	dma_release_channel(sdd->tx_dma.ch);
-out_rx:
-	dma_release_channel(sdd->rx_dma.ch);
-out:
-	return ret;
-}
-
-static int s3c64xx_spi_unprepare_transfer(struct spi_master *spi)
-{
-	struct s3c64xx_spi_driver_data *sdd = spi_master_get_devdata(spi);
-	struct s3c64xx_spi_info *sci = sdd->cntrlr_info;
-
-	if (sci->dma_mode == DMA_MODE) {
-		/* Free DMA channels */
-		dma_release_channel(sdd->rx_dma.ch);
-		dma_release_channel(sdd->tx_dma.ch);
-	}
-
-	pm_runtime_mark_last_busy(&sdd->pdev->dev);
-	pm_runtime_put_autosuspend(&sdd->pdev->dev);
-	return 0;
-}
-
-static void s3c64xx_spi_dma_stop(struct s3c64xx_spi_driver_data *sdd,
-				 struct s3c64xx_spi_dma_data *dma)
-{
-	dmaengine_terminate_all(dma->ch);
-}
-#endif
 
 static void enable_datapath(struct s3c64xx_spi_driver_data *sdd,
 				struct spi_device *spi,
@@ -1126,15 +1001,11 @@ try_transfer:
 
 			if (use_dma) {
 				if (xfer->tx_buf != NULL
-						&& (sdd->state & TXBUSY)) {
-					s3c64xx_dma_debug(sdd, &sdd->tx_dma);
+						&& (sdd->state & TXBUSY))
 					s3c64xx_spi_dma_stop(sdd, &sdd->tx_dma);
-				}
 				if (xfer->rx_buf != NULL
-						&& (sdd->state & RXBUSY)) {
-					s3c64xx_dma_debug(sdd, &sdd->rx_dma);
+						&& (sdd->state & RXBUSY))
 					s3c64xx_spi_dma_stop(sdd, &sdd->rx_dma);
-				}
 			}
 
 			s3c64xx_spi_dump_reg(sdd);
@@ -1325,7 +1196,9 @@ static int s3c64xx_spi_setup(struct spi_device *spi)
 		goto setup_exit;
 	}
 
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_get_sync(&sdd->pdev->dev);
+#endif
 
 	/* Check if we can provide the requested rate */
 	if (!sdd->port_conf->clk_from_cmu) {
@@ -1370,8 +1243,10 @@ static int s3c64xx_spi_setup(struct spi_device *spi)
 
 	disable_cs(sdd, spi);
 
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_mark_last_busy(&sdd->pdev->dev);
 	pm_runtime_put_autosuspend(&sdd->pdev->dev);
+#endif
 
 	return 0;
 
@@ -1611,7 +1486,7 @@ static inline struct s3c64xx_spi_port_config *s3c64xx_spi_get_port_config(
 			 platform_get_device_id(pdev)->driver_data;
 }
 
-#ifdef CONFIG_EXYNOS_SPI_RESET_DURING_DSTOP
+#ifdef CONFIG_CPU_IDLE
 static int s3c64xx_spi_notifier(struct notifier_block *self,
 				unsigned long cmd, void *v)
 {
@@ -1630,7 +1505,7 @@ static int s3c64xx_spi_notifier(struct notifier_block *self,
 static struct notifier_block s3c64xx_spi_notifier_block = {
 	.notifier_call = s3c64xx_spi_notifier,
 };
-#endif /* CONFIG_EXYNOS_SPI_RESET_DURING_DSTOP */
+#endif /* CONFIG_CPU_IDLE */
 
 static int s3c64xx_spi_probe(struct platform_device *pdev)
 {
@@ -1653,7 +1528,7 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-#ifndef CONFIG_VIDEO_EXYNOS_FIMC_IS
+#if !defined(CONFIG_VIDEO_EXYNOS_FIMC_IS) && !defined(CONFIG_VIDEO_EXYNOS_FIMC_IS2)
 	if (sci->domain != DOMAIN_TOP)
 		return -ENODEV;
 #endif
@@ -1750,9 +1625,10 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 		ret = PTR_ERR(sdd->regs);
 		goto err0;
 	}
-
+	//maybe move this down a bit?
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_use_autosuspend(&pdev->dev);
-
+#endif
 
 	if (sci->cfg_gpio && sci->cfg_gpio()) {
 		dev_err(&pdev->dev, "Unable to config gpio\n");
@@ -1876,8 +1752,10 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 			sdd->regs + S3C64XX_SPI_INT_EN);
 	}
 
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_mark_last_busy(&pdev->dev);
 	pm_runtime_put_sync(&pdev->dev);
+#endif
 
 	if (spi_register_master(master)) {
 		dev_err(&pdev->dev, "cannot register SPI master\n");
@@ -1885,17 +1763,17 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 		goto err3;
 	}
 
-#ifdef CONFIG_EXYNOS_SPI_RESET_DURING_DSTOP
 	list_add_tail(&sci->node, &drvdata_list);
-#endif
 
 	sdd->is_probed = 1;
+#ifdef CONFIG_PM_RUNTIME
 	if (sci->domain == DOMAIN_TOP)
 		pm_runtime_set_autosuspend_delay(&pdev->dev,
 					sdd->spi_clkoff_time);
 	else
 		pm_runtime_set_autosuspend_delay(&pdev->dev,
 					SPI_AUTOSUSPEND_TIMEOUT);
+#endif
 
 	dev_dbg(&pdev->dev, "Samsung SoC SPI Driver loaded for Bus SPI-%d with %d Slaves attached\n",
 					sdd->port_id, master->num_chipselect);
@@ -1906,7 +1784,9 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 	return 0;
 
 err3:
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_disable(&pdev->dev);
+#endif
 	clk_disable_unprepare(sdd->src_clk);
 err2:
 	clk_disable_unprepare(sdd->clk);
@@ -1925,7 +1805,9 @@ static int s3c64xx_spi_remove(struct platform_device *pdev)
 	if (sdd->port_id == SENSOR_HUB_PORT)
 		iounmap(clk_test);
 
+#ifdef CONFIG_PM_RUNTIME
 	pm_runtime_disable(&pdev->dev);
+#endif
 
 	spi_unregister_master(master);
 
@@ -2015,7 +1897,7 @@ static int s3c64xx_spi_suspend(struct device *dev)
 	if (sci->dma_mode != DMA_MODE)
 		return 0;
 
-	pr_info("spi suspend is handled in device suspend, dma mode = %d, bus_num = %d\n",
+	dev_dbg(dev, "spi suspend is handled in device suspend, dma mode = %d, bus_num = %d\n",
 			sci->dma_mode, master->bus_num);
 	return s3c64xx_spi_suspend_operation(dev);
 }
@@ -2029,7 +1911,7 @@ static int s3c64xx_spi_suspend_noirq(struct device *dev)
 	if (sci->dma_mode == DMA_MODE)
 		return 0;
 
-	pr_info("spi suspend is handled in suspend_noirq, dma mode = %d, bus_num = %d\n",
+	dev_dbg(dev, "spi suspend is handled in suspend_noirq, dma mode = %d, bus_num = %d\n",
 			sci->dma_mode, master->bus_num);
 	return s3c64xx_spi_suspend_operation(dev);
 }
@@ -2043,7 +1925,7 @@ static int s3c64xx_spi_resume(struct device *dev)
 	if (sci->dma_mode != DMA_MODE)
 		return 0;
 
-	pr_info("spi resume is handled in device resume, dma mode = %d, bus_num = %d\n",
+	dev_dbg(dev, "spi resume is handled in device resume, dma mode = %d, bus_num = %d\n",
 			sci->dma_mode, master->bus_num);
 	return s3c64xx_spi_resume_operation(dev);
 }
@@ -2057,7 +1939,7 @@ static int s3c64xx_spi_resume_noirq(struct device *dev)
 	if (sci->dma_mode == DMA_MODE)
 		return 0;
 
-	pr_info("spi resume is handled in resume_noirq, dma mode = %d, bus_num = %d\n",
+	dev_dbg(dev, "spi resume is handled in resume_noirq, dma mode = %d, bus_num = %d\n",
 			sci->dma_mode, master->bus_num);
 	return s3c64xx_spi_resume_operation(dev);
 }
@@ -2145,7 +2027,7 @@ static int s3c64xx_spi_runtime_resume(struct device *dev)
 		clk_prepare_enable(sdd->clk);
 	}
 
-#ifdef CONFIG_VIDEO_EXYNOS_FIMC_IS
+#if defined(CONFIG_VIDEO_EXYNOS_FIMC_IS) || defined(CONFIG_VIDEO_EXYNOS_FIMC_IS2)
 	else if (sci->domain == DOMAIN_CAM1 || sci->domain == DOMAIN_ISP) {
 		clk_prepare_enable(sdd->src_clk);
 		clk_prepare_enable(sdd->clk);
@@ -2312,7 +2194,7 @@ MODULE_ALIAS("platform:s3c64xx-spi");
 
 static int __init s3c64xx_spi_init(void)
 {
-#ifdef CONFIG_EXYNOS_SPI_RESET_DURING_DSTOP
+#ifdef CONFIG_CPU_IDLE
 	exynos_pm_register_notifier(&s3c64xx_spi_notifier_block);
 #endif
 	return platform_driver_probe(&s3c64xx_spi_driver, s3c64xx_spi_probe);

@@ -7,14 +7,6 @@ config BATTERY_SAMSUNG
 	 To see battery-related functions,
 	 refer to sec_charging_common.h
 
-config BATTERY_CONTROL
-	bool "Samsung battery control"
-	help
-	default n
-	 Say Y to include support for samsung battery Control
-	 This battery driver allows controlling charging rates.
-
-
 config CHARGING_VZWCONCEPT
 	tristate "VZW concept about the charging"
 	default n
@@ -440,6 +432,13 @@ config DISABLE_SAVE_CAPACITY_MAX
 	  capacity_max is saved in /efs/FactoryApp/batt_capacity_max
 	  capacity_max is restored after boot up
 	  You can find the code in healthd
+
+config FIX_CHG_FQ_4MHZ
+	bool "fix charging frequency 4MHz"
+	default n
+	depends on CHARGER_MAX77843
+	help
+	  Say Y to fix charging frequency 4MHz
 
 config STORE_MODE
        bool "enable store mode"

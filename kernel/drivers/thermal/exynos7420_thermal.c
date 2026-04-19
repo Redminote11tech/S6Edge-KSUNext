@@ -43,7 +43,7 @@
 #include <linux/exynos-ss.h>
 #include <plat/cpu.h>
 #include <mach/tmu.h>
-#include <mach/cpufreq.h>
+#include <soc/samsung/cpufreq.h>
 #include <mach/asv-exynos.h>
 #include <mach/exynos-pm.h>
 #include "cal_tmu7420.h"
@@ -1181,7 +1181,7 @@ static int exynos_pm_notifier(struct notifier_block *notifier,
 			cal_tmu_interrupt(data->cal_data, i, false);
 
 		exynos_tmu_call_notifier(TMU_COLD, 0);
-		exynos_gpu_call_notifier(TMU_COLD);
+		exynos_gpu_call_notifier(GPU_COLD);
 		mutex_unlock(&tmudata->lock);
 		break;
 	case PM_POST_SUSPEND:

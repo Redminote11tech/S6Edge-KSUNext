@@ -36,11 +36,11 @@
 #include <asm/cputime.h>
 
 #ifdef CONFIG_ARM_EXYNOS_MP_CPUFREQ
-#include <mach/cpufreq.h>
+#include <soc/samsung/cpufreq.h>
 #endif
+
+#ifdef CONFIG_CPU_THERMAL_IPA
 #include "cpu_load_metric.h"
-#ifdef CONFIG_PMU_COREMEM_RATIO
-#include "pmu_func.h"
 #endif
 
 #define CREATE_TRACE_POINTS
@@ -59,18 +59,12 @@ struct cpufreq_interactive_cpuinfo {
 	spinlock_t target_freq_lock; /*protects target freq */
 	unsigned int target_freq;
 	unsigned int floor_freq;
-	u64 floor_validate_time;
-	u64 hispeed_validate_time;
 	u64 pol_floor_val_time; /* policy floor_validate_time */
 	u64 loc_floor_val_time; /* per-cpu floor_validate_time */
 	u64 pol_hispeed_val_time; /* policy hispeed_validate_time */
 	u64 loc_hispeed_val_time; /* per-cpu hispeed_validate_time */
 	struct rw_semaphore enable_sem;
 	int governor_enabled;
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	int region;
-	int prev_region;
-#endif
 };
 
 static DEFINE_PER_CPU(struct cpufreq_interactive_cpuinfo, cpuinfo);
@@ -78,10 +72,6 @@ static DEFINE_PER_CPU(struct cpufreq_interactive_cpuinfo, cpuinfo);
 static cpumask_t speedchange_cpumask;
 static spinlock_t speedchange_cpumask_lock;
 static struct mutex gov_lock;
-#ifdef CONFIG_PMU_COREMEM_RATIO
-static cpumask_t regionchange_cpumask;
-static spinlock_t regionchange_cpumask_lock;
-#endif
 
 /* Target load.  Lower values result in higher CPU speeds. */
 #define DEFAULT_TARGET_LOAD 90
@@ -104,15 +94,6 @@ static bool hmp_boost;
 #define MULTI_MODE  2
 #define SINGLE_MODE 1
 #define NO_MODE     0
-#define DEFAULT_MULTI_ENTER_TIME (4 * DEFAULT_TIMER_RATE)
-#define DEFAULT_MULTI_EXIT_TIME (16 * DEFAULT_TIMER_RATE)
-#define DEFAULT_SINGLE_ENTER_TIME (8 * DEFAULT_TIMER_RATE)
-#define DEFAULT_SINGLE_EXIT_TIME (4 * DEFAULT_TIMER_RATE)
-#define DEFAULT_SINGLE_CLUSTER0_MIN_FREQ 0
-#define DEFAULT_MULTI_CLUSTER0_MIN_FREQ 0
-
-static DEFINE_PER_CPU(struct cpufreq_loadinfo, loadinfo);
-static DEFINE_PER_CPU(unsigned int, cpu_util);
 
 static struct pm_qos_request cluster0_min_freq_qos;
 static void mode_auto_change_minlock(struct work_struct *work);
@@ -167,6 +148,7 @@ struct cpufreq_interactive_tunables {
 	int boostpulse_duration_val;
 	/* End time of boost pulse in ktime converted to usecs */
 	u64 boostpulse_endtime;
+	bool boosted;
 	/*
 	 * Max additional time to wait in idle, beyond timer_rate, at speeds
 	 * above minimum before wakeup to reduce speed, or -1 if unnecessary.
@@ -178,37 +160,15 @@ struct cpufreq_interactive_tunables {
 #define TASK_NAME_LEN 15
 	/* realtime thread handles frequency scaling */
 	struct task_struct *speedchange_task;
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	struct task_struct *regionchange_task;
-	unsigned int prev_max_region;
-	unsigned int max_region;
-	u64 region_time_in_state[6];
-	u64 region_last_stat;
-#endif
 
 	/* handle for get cpufreq_policy */
 	unsigned int *policy;
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	spinlock_t mode_lock;
 	unsigned int mode;
+	unsigned int old_mode;
 	unsigned int enforced_mode;
 	u64 mode_check_timestamp;
-
-	unsigned long multi_enter_time;
-	unsigned long time_in_multi_enter;
-	unsigned int multi_enter_load;
-
-	unsigned long multi_exit_time;
-	unsigned long time_in_multi_exit;
-	unsigned int multi_exit_load;
-
-	unsigned long single_enter_time;
-	unsigned long time_in_single_enter;
-	unsigned int single_enter_load;
-
-	unsigned long single_exit_time;
-	unsigned long time_in_single_exit;
-	unsigned int single_exit_load;
 
 	spinlock_t param_index_lock;
 	unsigned int param_index;
@@ -222,8 +182,7 @@ struct cpufreq_interactive_tunables {
 	unsigned long go_hispeed_load_set[MAX_PARAM_SET];
 	unsigned int *target_loads_set[MAX_PARAM_SET];
 	int ntarget_loads_set[MAX_PARAM_SET];
-	unsigned long min_sample_time_set[MAX_PARAM_SET];
-	unsigned long timer_rate_set[MAX_PARAM_SET];
+
 	unsigned int *above_hispeed_delay_set[MAX_PARAM_SET];
 	int nabove_hispeed_delay_set[MAX_PARAM_SET];
 	unsigned int sampling_down_factor_set[MAX_PARAM_SET];
@@ -238,9 +197,9 @@ static struct cpufreq_interactive_tunables *tuned_parameters[NR_CPUS] = {NULL, }
 
 static struct attribute_group *get_sysfs_attr(void);
 
-static void cpufreq_interactive_timer_resched(unsigned long cpu)
+static void cpufreq_interactive_timer_resched(
+	struct cpufreq_interactive_cpuinfo *pcpu)
 {
-	struct cpufreq_interactive_cpuinfo *pcpu = &per_cpu(cpuinfo, cpu);
 	struct cpufreq_interactive_tunables *tunables =
 		pcpu->policy->governor_data;
 	unsigned long expires;
@@ -254,16 +213,12 @@ static void cpufreq_interactive_timer_resched(unsigned long cpu)
 	pcpu->cputime_speedadj = 0;
 	pcpu->cputime_speedadj_timestamp = pcpu->time_in_idle_timestamp;
 	expires = jiffies + usecs_to_jiffies(tunables->timer_rate);
-	del_timer(&pcpu->cpu_timer);
-	pcpu->cpu_timer.expires = expires;
-	add_timer_on(&pcpu->cpu_timer, cpu);
+	mod_timer_pinned(&pcpu->cpu_timer, expires);
 
 	if (tunables->timer_slack_val >= 0 &&
 	    pcpu->target_freq > pcpu->policy->min) {
 		expires += usecs_to_jiffies(tunables->timer_slack_val);
-		del_timer(&pcpu->cpu_slack_timer);
-		pcpu->cpu_slack_timer.expires = expires;
-		add_timer_on(&pcpu->cpu_slack_timer, cpu);
+		mod_timer_pinned(&pcpu->cpu_slack_timer, expires);
 	}
 
 	spin_unlock_irqrestore(&pcpu->load_lock, flags);
@@ -363,7 +318,7 @@ static unsigned int choose_freq(struct cpufreq_interactive_cpuinfo *pcpu,
 
 		if (cpufreq_frequency_table_target(
 			    pcpu->policy, pcpu->freq_table, loadadjfreq / tl,
-			    CPUFREQ_RELATION_C, &index))
+			    CPUFREQ_RELATION_L, &index))
 			break;
 		freq = pcpu->freq_table[index].frequency;
 
@@ -405,7 +360,7 @@ static unsigned int choose_freq(struct cpufreq_interactive_cpuinfo *pcpu,
 				 */
 				if (cpufreq_frequency_table_target(
 					    pcpu->policy, pcpu->freq_table,
-					    freqmin + 1, CPUFREQ_RELATION_C,
+					    freqmin + 1, CPUFREQ_RELATION_L,
 					    &index))
 					break;
 				freq = pcpu->freq_table[index].frequency;
@@ -436,10 +391,7 @@ static u64 update_load(int cpu)
 	u64 delta_idle;
 	u64 delta_time;
 	u64 active_time;
-#ifdef CONFIG_MODE_AUTO_CHANGE
-	unsigned int cur_load = 0;
-	struct cpufreq_loadinfo *cur_loadinfo = &per_cpu(loadinfo, cpu);
-#endif
+
 	now_idle = get_cpu_idle_time(cpu, &now, tunables->io_is_busy);
 	delta_idle = (now_idle - pcpu->time_in_idle);
 	delta_time = (now - pcpu->time_in_idle_timestamp);
@@ -451,23 +403,70 @@ static u64 update_load(int cpu)
 
 	pcpu->cputime_speedadj += active_time * pcpu->policy->cur;
 
+#ifdef CONFIG_CPU_THERMAL_IPA
 	update_cpu_metric(cpu, now, delta_idle, delta_time, pcpu->policy);
+#endif
 
 	pcpu->time_in_idle = now_idle;
 	pcpu->time_in_idle_timestamp = now;
-#ifdef CONFIG_MODE_AUTO_CHANGE
-	cur_load = (unsigned int)(active_time * 100) / delta_time;
-	per_cpu(cpu_util, cpu) = cur_load;
-
-	cur_loadinfo->load = (cur_load * pcpu->policy->cur) /
-                    pcpu->policy->cpuinfo.max_freq;
-	cur_loadinfo->freq = pcpu->policy->cur;
-	cur_loadinfo->timestamp = now;
-#endif
 	return now;
 }
 
-#define MAX_LOCAL_LOAD 100
+#ifdef CONFIG_MODE_AUTO_CHANGE
+
+static void set_new_param_set(unsigned int index,
+			struct cpufreq_interactive_tunables * tunables)
+{
+	unsigned long flags;
+	tunables->hispeed_freq = tunables->hispeed_freq_set[index];
+	tunables->go_hispeed_load = tunables->go_hispeed_load_set[index];
+
+	spin_lock_irqsave(&tunables->target_loads_lock, flags);
+	tunables->target_loads = tunables->target_loads_set[index];
+	tunables->ntarget_loads = tunables->ntarget_loads_set[index];
+	spin_unlock_irqrestore(&tunables->target_loads_lock, flags);
+
+	spin_lock_irqsave(&tunables->above_hispeed_delay_lock, flags);
+	tunables->above_hispeed_delay =
+		tunables->above_hispeed_delay_set[index];
+	tunables->nabove_hispeed_delay =
+		tunables->nabove_hispeed_delay_set[index];
+	spin_unlock_irqrestore(&tunables->above_hispeed_delay_lock, flags);
+
+	tunables->cur_param_index = index;
+}
+
+static void enter_mode(struct cpufreq_interactive_tunables * tunables)
+{
+	set_new_param_set(tunables->mode, tunables);
+	if(tunables->mode & SINGLE_MODE)
+		cluster0_min_freq = tunables->single_cluster0_min_freq;
+	if(tunables->mode & MULTI_MODE)
+		cluster0_min_freq = tunables->multi_cluster0_min_freq;
+	if(!hmp_boost) {
+		pr_debug("%s mp boost on", __func__);
+		(void)set_hmp_boost(1);
+		hmp_boost = true;
+	}
+
+	queue_work(mode_auto_change_minlock_wq, &mode_auto_change_minlock_work);
+}
+
+static void exit_mode(struct cpufreq_interactive_tunables * tunables)
+{
+	set_new_param_set(0, tunables);
+	cluster0_min_freq = 0;
+
+	if(hmp_boost) {
+		pr_debug("%s mp boost off", __func__);
+		(void)set_hmp_boost(0);
+		hmp_boost = false;
+	}
+
+	queue_work(mode_auto_change_minlock_wq, &mode_auto_change_minlock_work);
+}
+#endif
+
 static void cpufreq_interactive_timer(unsigned long data)
 {
 	u64 now;
@@ -482,8 +481,7 @@ static void cpufreq_interactive_timer(unsigned long data)
 	unsigned int loadadjfreq;
 	unsigned int index;
 	unsigned long flags;
-	bool boosted;
-
+	u64 max_fvtime;
 	if (!down_read_trylock(&pcpu->enable_sem))
 		return;
 	if (!pcpu->governor_enabled)
@@ -497,34 +495,25 @@ static void cpufreq_interactive_timer(unsigned long data)
 
 	if (WARN_ON_ONCE(!delta_time))
 		goto rearm;
-
+#ifdef CONFIG_MODE_AUTO_CHANGE
+	spin_lock_irqsave(&tunables->mode_lock, flags);
+	if(tunables->old_mode != tunables->mode){
+		if (tunables->mode & MULTI_MODE || tunables->mode & SINGLE_MODE)
+			enter_mode(tunables);
+		else
+			exit_mode(tunables);
+	}
+	tunables->old_mode = tunables->mode;
+	spin_unlock_irqrestore(&tunables->mode_lock, flags);
+#endif
 	spin_lock_irqsave(&pcpu->target_freq_lock, flags);
 	do_div(cputime_speedadj, delta_time);
 	loadadjfreq = (unsigned int)cputime_speedadj * 100;
-	cpu_load = loadadjfreq / pcpu->target_freq;
-	boosted = tunables->boost_val || now < tunables->boostpulse_endtime;
+	cpu_load = loadadjfreq / pcpu->policy->cur;
+	tunables->boosted = tunables->boost_val || now < tunables->boostpulse_endtime;
 
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	/* Get crypto load information from PMU */
-	pmu_data.core_num = data;
-	pmu_data.valid = 0;
-
-	read_pmu_one(&pmu_data);
-
-	pcpu->prev_region = pcpu->region;
-	region = coremem_ratio(pmu_data.pmnc1, pmu_data.pmnc2);
-	if (region != pcpu->prev_region) {
-		pcpu->region = region;
-		spin_lock_irqsave(&regionchange_cpumask_lock, flags);
-		cpumask_set_cpu(data, &regionchange_cpumask);
-		spin_unlock_irqrestore(&regionchange_cpumask_lock, flags);
-		wake_up_process(tunables->regionchange_task);
-	}
-#endif
-
-	if (cpu_load >= tunables->go_hispeed_load || boosted) {
-		if (pcpu->target_freq < tunables->hispeed_freq&&
-		        cpu_load <= MAX_LOCAL_LOAD) {
+	if (cpu_load >= tunables->go_hispeed_load || tunables->boosted) {
+		if (pcpu->policy->cur < tunables->hispeed_freq) {
 			new_freq = tunables->hispeed_freq;
 		} else {
 			new_freq = choose_freq(pcpu, loadadjfreq);
@@ -535,15 +524,14 @@ static void cpufreq_interactive_timer(unsigned long data)
 	} else {
 		new_freq = choose_freq(pcpu, loadadjfreq);
 		if (new_freq > tunables->hispeed_freq &&
-				pcpu->target_freq < tunables->hispeed_freq)
+				pcpu->policy->cur < tunables->hispeed_freq)
 			new_freq = tunables->hispeed_freq;
 	}
 
-	if (cpu_load <= MAX_LOCAL_LOAD &&
-	    pcpu->target_freq >= tunables->hispeed_freq &&
-	    new_freq > pcpu->target_freq &&
-	    now - pcpu->hispeed_validate_time <
-	    freq_to_above_hispeed_delay(tunables, pcpu->target_freq)) {
+	if (pcpu->policy->cur >= tunables->hispeed_freq &&
+	    new_freq > pcpu->policy->cur &&
+	    now - pcpu->pol_hispeed_val_time <
+	    freq_to_above_hispeed_delay(tunables, pcpu->policy->cur)) {
 		trace_cpufreq_interactive_notyet(
 			data, cpu_load, pcpu->target_freq,
 			pcpu->policy->cur, new_freq);
@@ -551,10 +539,10 @@ static void cpufreq_interactive_timer(unsigned long data)
 		goto rearm;
 	}
 
-	pcpu->hispeed_validate_time = now;
+	pcpu->loc_hispeed_val_time = now;
 
 	if (cpufreq_frequency_table_target(pcpu->policy, pcpu->freq_table,
-					   new_freq, CPUFREQ_RELATION_C,
+					   new_freq, CPUFREQ_RELATION_L,
 					   &index)) {
 		spin_unlock_irqrestore(&pcpu->target_freq_lock, flags);
 		goto rearm;
@@ -566,9 +554,10 @@ static void cpufreq_interactive_timer(unsigned long data)
 	 * Do not scale below floor_freq unless we have been at or above the
 	 * floor frequency for the minimum sample time since last validated.
 	 */
-	if (new_freq < pcpu->floor_freq) {
-		if (now - pcpu->floor_validate_time <
-				tunables->min_sample_time) {
+	max_fvtime = max(pcpu->pol_floor_val_time, pcpu->loc_floor_val_time);
+	if (new_freq < pcpu->floor_freq &&
+	    pcpu->target_freq >= pcpu->policy->cur) {
+		if (now - max_fvtime < tunables->min_sample_time) {
 			trace_cpufreq_interactive_notyet(
 				data, cpu_load, pcpu->target_freq,
 				pcpu->policy->cur, new_freq);
@@ -585,9 +574,11 @@ static void cpufreq_interactive_timer(unsigned long data)
 	 * (or the indefinite boost is turned off).
 	 */
 
-	if (!boosted || new_freq > tunables->hispeed_freq) {
+	if (!tunables->boosted || new_freq > tunables->hispeed_freq) {
 		pcpu->floor_freq = new_freq;
-		pcpu->floor_validate_time = now;
+		if (pcpu->target_freq >= pcpu->policy->cur ||
+		    new_freq >= pcpu->policy->cur)
+			pcpu->loc_floor_val_time = now;
 	}
 
 	if (pcpu->target_freq == new_freq &&
@@ -613,7 +604,7 @@ static void cpufreq_interactive_timer(unsigned long data)
 
 rearm:
 	if (!timer_pending(&pcpu->cpu_timer))
-		cpufreq_interactive_timer_resched(data);
+		cpufreq_interactive_timer_resched(pcpu);
 
 exit:
 	up_read(&pcpu->enable_sem);
@@ -634,7 +625,7 @@ static void cpufreq_interactive_idle_end(void)
 
 	/* Arm the timer for 1-2 ticks later if not already. */
 	if (!timer_pending(&pcpu->cpu_timer)) {
-		cpufreq_interactive_timer_resched(smp_processor_id());
+		cpufreq_interactive_timer_resched(pcpu);
 	} else if (time_after_eq(jiffies, pcpu->cpu_timer.expires)) {
 		del_timer(&pcpu->cpu_timer);
 		del_timer(&pcpu->cpu_slack_timer);
@@ -681,9 +672,10 @@ static int cpufreq_interactive_speedchange_task(void *data)
 		for_each_cpu(cpu, &tmp_mask) {
 			unsigned int j;
 			unsigned int max_freq = 0;
+			struct cpufreq_interactive_cpuinfo *pjcpu;
+			u64 hvt = ~0ULL, fvt = 0;
 
 			pcpu = &per_cpu(cpuinfo, cpu);
-
 			if (!down_read_trylock(&pcpu->enable_sem))
 				continue;
 			if (!pcpu->governor_enabled) {
@@ -692,22 +684,34 @@ static int cpufreq_interactive_speedchange_task(void *data)
 			}
 
 			for_each_cpu(j, pcpu->policy->cpus) {
-				struct cpufreq_interactive_cpuinfo *pjcpu =
-					&per_cpu(cpuinfo, j);
+				pjcpu = &per_cpu(cpuinfo, j);
 
-				if (pjcpu->target_freq > max_freq)
+				fvt = max(fvt, pjcpu->loc_floor_val_time);
+				if (pjcpu->target_freq > max_freq) {
 					max_freq = pjcpu->target_freq;
+					hvt = pjcpu->loc_hispeed_val_time;
+				} else if (pjcpu->target_freq == max_freq) {
+					hvt = min(hvt, pjcpu->loc_hispeed_val_time);
+				}
+			}
+			for_each_cpu(j, pcpu->policy->cpus) {
+				pjcpu = &per_cpu(cpuinfo, j);
+				pjcpu->pol_floor_val_time = fvt;
 			}
 
-			if (max_freq != pcpu->policy->cur)
+			if (max_freq != pcpu->policy->cur) {
 				__cpufreq_driver_target(pcpu->policy,
 							max_freq,
 							CPUFREQ_RELATION_H);
+				for_each_cpu(j, pcpu->policy->cpus) {
+					pjcpu = &per_cpu(cpuinfo, j);
+					pjcpu->pol_hispeed_val_time = hvt;
+				}
+			}
 
 #if defined(CONFIG_CPU_THERMAL_IPA)
 			ipa_cpufreq_requested(pcpu->policy, max_freq);
 #endif
-
 			trace_cpufreq_interactive_setspeed(cpu,
 						     pcpu->target_freq,
 						     pcpu->policy->cur);
@@ -719,14 +723,17 @@ static int cpufreq_interactive_speedchange_task(void *data)
 	return 0;
 }
 
-static void cpufreq_interactive_boost(const struct cpufreq_policy *policy)
+static void cpufreq_interactive_boost(struct cpufreq_interactive_tunables *tunables)
 {
 	int i;
 	int anyboost = 0;
 	unsigned long flags[2];
 	struct cpufreq_interactive_cpuinfo *pcpu;
-	struct cpufreq_interactive_tunables *tunables;
 	struct cpumask boost_mask;
+	struct cpufreq_policy *policy = container_of(tunables->policy,
+						struct cpufreq_policy, policy);
+
+	tunables->boosted = true;
 
 	spin_lock_irqsave(&speedchange_cpumask_lock, flags[0]);
 
@@ -737,13 +744,14 @@ static void cpufreq_interactive_boost(const struct cpufreq_policy *policy)
 
 	for_each_cpu(i, &boost_mask) {
 		pcpu = &per_cpu(cpuinfo, i);
-		tunables = pcpu->policy->governor_data;
+		if (tunables != pcpu->policy->governor_data)
+			continue;
 
 		spin_lock_irqsave(&pcpu->target_freq_lock, flags[1]);
 		if (pcpu->target_freq < tunables->hispeed_freq) {
 			pcpu->target_freq = tunables->hispeed_freq;
 			cpumask_set_cpu(i, &speedchange_cpumask);
-			pcpu->hispeed_validate_time =
+			pcpu->pol_hispeed_val_time =
 				ktime_to_us(ktime_get());
 			anyboost = 1;
 		}
@@ -856,7 +864,6 @@ static ssize_t show_target_loads(
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-
 	spin_lock_irqsave(&tunables->target_loads_lock, flags);
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	spin_lock_irqsave(&tunables->param_index_lock, flags_idx);
@@ -885,7 +892,6 @@ static ssize_t store_target_loads(
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-
 	new_target_loads = get_tokenized_data(buf, &ntokens);
 	if (IS_ERR(new_target_loads))
 		return PTR_RET(new_target_loads);
@@ -922,7 +928,6 @@ static ssize_t show_above_hispeed_delay(
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-
 	spin_lock_irqsave(&tunables->above_hispeed_delay_lock, flags);
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	spin_lock_irqsave(&tunables->param_index_lock, flags_idx);
@@ -952,19 +957,9 @@ static ssize_t store_above_hispeed_delay(
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-
 	new_above_hispeed_delay = get_tokenized_data(buf, &ntokens);
 	if (IS_ERR(new_above_hispeed_delay))
 		return PTR_RET(new_above_hispeed_delay);
-
-	/* Make sure frequencies are in ascending order. */
-	for (i = 3; i < ntokens; i += 2) {
-		if (new_above_hispeed_delay[i] <=
-		    new_above_hispeed_delay[i - 2]) {
-			kfree(new_above_hispeed_delay);
-			return -EINVAL;
-		}
-	}
 
 	spin_lock_irqsave(&tunables->above_hispeed_delay_lock, flags);
 #ifdef CONFIG_MODE_AUTO_CHANGE
@@ -1007,7 +1002,7 @@ static ssize_t store_hispeed_freq(struct cpufreq_interactive_tunables *tunables,
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
 #ifdef CONFIG_MODE_AUTO_CHANGE
@@ -1040,7 +1035,7 @@ static ssize_t store_go_hispeed_load(struct cpufreq_interactive_tunables
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
 #ifdef CONFIG_MODE_AUTO_CHANGE
@@ -1058,11 +1053,7 @@ static ssize_t store_go_hispeed_load(struct cpufreq_interactive_tunables
 static ssize_t show_min_sample_time(struct cpufreq_interactive_tunables
 		*tunables, char *buf)
 {
-#ifdef CONFIG_MODE_AUTO_CHANGE
-	return sprintf(buf, "%lu\n", tunables->min_sample_time_set[tunables->param_index]);
-#else
 	return sprintf(buf, "%lu\n", tunables->min_sample_time);
-#endif
 }
 
 static ssize_t store_min_sample_time(struct cpufreq_interactive_tunables
@@ -1073,12 +1064,11 @@ static ssize_t store_min_sample_time(struct cpufreq_interactive_tunables
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	spin_lock_irqsave(&tunables->param_index_lock, flags_idx);
-	tunables->min_sample_time_set[tunables->param_index] = val;
 	if (tunables->cur_param_index == tunables->param_index)
 		tunables->min_sample_time = val;
 	spin_unlock_irqrestore(&tunables->param_index_lock, flags_idx);
@@ -1091,32 +1081,33 @@ static ssize_t store_min_sample_time(struct cpufreq_interactive_tunables
 static ssize_t show_timer_rate(struct cpufreq_interactive_tunables *tunables,
 		char *buf)
 {
-#ifdef CONFIG_MODE_AUTO_CHANGE
-	return sprintf(buf, "%lu\n", tunables->timer_rate_set[tunables->param_index]);
-#else
 	return sprintf(buf, "%lu\n", tunables->timer_rate);
-#endif
 }
 
 static ssize_t store_timer_rate(struct cpufreq_interactive_tunables *tunables,
 		const char *buf, size_t count)
 {
 	int ret;
-	unsigned long val;
+	unsigned long val, val_round;
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	unsigned long flags_idx;
 #endif
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
+
+	val_round = jiffies_to_usecs(usecs_to_jiffies(val));
+	if (val != val_round)
+		pr_warn("timer_rate not aligned to jiffy. Rounded up to %lu\n",
+			val_round);
+
 #ifdef CONFIG_MODE_AUTO_CHANGE
 	spin_lock_irqsave(&tunables->param_index_lock, flags_idx);
-	tunables->timer_rate_set[tunables->param_index] = val;
 	if (tunables->cur_param_index == tunables->param_index)
-		tunables->timer_rate = val;
+		tunables->timer_rate = val_round;
 	spin_unlock_irqrestore(&tunables->param_index_lock, flags_idx);
 #else
-	tunables->timer_rate = val;
+	tunables->timer_rate = val_round;
 #endif
 	return count;
 }
@@ -1152,8 +1143,6 @@ static ssize_t store_boost(struct cpufreq_interactive_tunables *tunables,
 {
 	int ret;
 	unsigned long val;
-	struct cpufreq_policy *policy = container_of(tunables->policy,
-						struct cpufreq_policy, policy);
 
 	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
@@ -1163,7 +1152,8 @@ static ssize_t store_boost(struct cpufreq_interactive_tunables *tunables,
 
 	if (tunables->boost_val) {
 		trace_cpufreq_interactive_boost("on");
-		cpufreq_interactive_boost(policy);
+		if (!tunables->boosted)
+			cpufreq_interactive_boost(tunables);
 	} else {
 		tunables->boostpulse_endtime = ktime_to_us(ktime_get());
 		trace_cpufreq_interactive_unboost("off");
@@ -1177,8 +1167,6 @@ static ssize_t store_boostpulse(struct cpufreq_interactive_tunables *tunables,
 {
 	int ret;
 	unsigned long val;
-	struct cpufreq_policy *policy = container_of(tunables->policy,
-						struct cpufreq_policy, policy);
 
 	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
@@ -1187,7 +1175,8 @@ static ssize_t store_boostpulse(struct cpufreq_interactive_tunables *tunables,
 	tunables->boostpulse_endtime = ktime_to_us(ktime_get()) +
 		tunables->boostpulse_duration_val;
 	trace_cpufreq_interactive_boost("pulse");
-	cpufreq_interactive_boost(policy);
+	if (!tunables->boosted)
+		cpufreq_interactive_boost(tunables);
 	return count;
 }
 
@@ -1243,7 +1232,7 @@ static ssize_t store_mode(struct cpufreq_interactive_tunables
 	int ret;
 	long unsigned int val;
 
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
 
@@ -1264,7 +1253,7 @@ static ssize_t store_enforced_mode(struct cpufreq_interactive_tunables
 	int ret;
 	long unsigned int val;
 
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
 
@@ -1286,7 +1275,7 @@ static ssize_t store_param_index(struct cpufreq_interactive_tunables
 	long unsigned int val;
 	unsigned long flags;
 
-	ret = strict_strtoul(buf, 0, &val);
+	ret = kstrtoul(buf, 0, &val);
 	if (ret < 0)
 		return ret;
 
@@ -1296,249 +1285,6 @@ static ssize_t store_param_index(struct cpufreq_interactive_tunables
 	tunables->param_index = val;
 	spin_unlock_irqrestore(&tunables->param_index_lock, flags);
 	return count;
-}
-
-static ssize_t show_multi_enter_load(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%u\n", tunables->multi_enter_load);
-}
-
-static ssize_t store_multi_enter_load(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->multi_enter_load = val;
-	return count;
-}
-
-static ssize_t show_multi_exit_load(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%u\n", tunables->multi_exit_load);
-}
-
-static ssize_t store_multi_exit_load(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->multi_exit_load = val;
-	return count;
-}
-
-static ssize_t show_single_enter_load(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%u\n", tunables->single_enter_load);
-}
-
-static ssize_t store_single_enter_load(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->single_enter_load = val;
-	return count;
-}
-
-static ssize_t show_single_exit_load(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%u\n", tunables->single_exit_load);
-}
-
-static ssize_t store_single_exit_load(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->single_exit_load = val;
-	return count;
-}
-
-static ssize_t show_multi_enter_time(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%lu\n", tunables->multi_enter_time);
-}
-
-static ssize_t store_multi_enter_time(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->multi_enter_time = val;
-	return count;
-}
-
-static ssize_t show_multi_exit_time(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%lu\n", tunables->multi_exit_time);
-}
-
-static ssize_t store_multi_exit_time(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->multi_exit_time = val;
-	return count;
-}
-
-static ssize_t show_single_enter_time(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%lu\n", tunables->single_enter_time);
-}
-
-static ssize_t store_single_enter_time(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->single_enter_time = val;
-	return count;
-}
-
-static ssize_t show_single_exit_time(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%lu\n", tunables->single_exit_time);
-}
-
-static ssize_t store_single_exit_time(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->single_exit_time = val;
-	return count;
-}
-
-static ssize_t show_cpu_util(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	int i;
-	u64 now;
-	struct cpufreq_interactive_cpuinfo *pcpu;
-	struct cpufreq_policy *policy = container_of(tunables->policy,
-		struct cpufreq_policy, policy);
-	ssize_t ret = 0;
-
-	for_each_cpu_mask(i, policy->related_cpus[0]) {
-		if (cpu_online(i)) {
-			pcpu = &per_cpu(cpuinfo, i);
-			get_cpu_idle_time(i, &now, tunables->io_is_busy);
-
-			if (now - pcpu->time_in_idle_timestamp <= tunables->timer_rate)
-				ret += sprintf(buf + ret, "%3u ", per_cpu(cpu_util, i));
-			else
-				ret += sprintf(buf + ret, "%3s ", (pcpu->target_freq == pcpu->policy->max) ? "H_I" : "L_I");
-		} else
-			ret += sprintf(buf + ret, "OFF ");
-	}
-
-	sprintf(buf + ret, "\n");
-	return ret;
-}
-
-static ssize_t show_single_cluster0_min_freq(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%u\n", tunables->single_cluster0_min_freq);
-}
-
-static ssize_t store_single_cluster0_min_freq(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->single_cluster0_min_freq = val;
-	return count;
-}
-
-static ssize_t show_multi_cluster0_min_freq(struct cpufreq_interactive_tunables
-		*tunables, char *buf)
-{
-	return sprintf(buf, "%u\n", tunables->multi_cluster0_min_freq);
-}
-
-static ssize_t store_multi_cluster0_min_freq(struct cpufreq_interactive_tunables
-		*tunables, const char *buf, size_t count)
-{
-	int ret;
-	long unsigned int val;
-
-	ret = strict_strtoul(buf, 0, &val);
-	if (ret < 0)
-			return ret;
-
-	tunables->multi_cluster0_min_freq = val;
-	return count;
-}
-#endif
-#ifdef CONFIG_PMU_COREMEM_RATIO
-static ssize_t show_region_time_in_state(struct cpufreq_interactive_tunables *tunables,
-			  char *buf)
-{
-	int i;
-	ssize_t len = 0;
-
-	region_update_status(tunables);
-
-	for (i = 0; i < 6; i++)
-		len += snprintf(buf + len, PAGE_SIZE, "region %2d: %20llu\n",
-			i, tunables->region_time_in_state[i]);
-
-	return len;
 }
 #endif
 /*
@@ -1593,20 +1339,6 @@ show_store_gov_pol_sys(io_is_busy);
 show_store_gov_pol_sys(mode);
 show_store_gov_pol_sys(enforced_mode);
 show_store_gov_pol_sys(param_index);
-show_store_gov_pol_sys(multi_enter_load);
-show_store_gov_pol_sys(multi_exit_load);
-show_store_gov_pol_sys(single_enter_load);
-show_store_gov_pol_sys(single_exit_load);
-show_store_gov_pol_sys(multi_enter_time);
-show_store_gov_pol_sys(multi_exit_time);
-show_store_gov_pol_sys(single_enter_time);
-show_store_gov_pol_sys(single_exit_time);
-show_store_gov_pol_sys(single_cluster0_min_freq);
-show_store_gov_pol_sys(multi_cluster0_min_freq);
-show_gov_pol_sys(cpu_util);
-#endif
-#ifdef CONFIG_PMU_COREMEM_RATIO
-show_gov_pol_sys(region_time_in_state);
 #endif
 #define gov_sys_attr_rw(_name)						\
 static struct global_attr _name##_gov_sys =				\
@@ -1634,16 +1366,6 @@ gov_sys_pol_attr_rw(io_is_busy);
 gov_sys_pol_attr_rw(mode);
 gov_sys_pol_attr_rw(enforced_mode);
 gov_sys_pol_attr_rw(param_index);
-gov_sys_pol_attr_rw(multi_enter_load);
-gov_sys_pol_attr_rw(multi_exit_load);
-gov_sys_pol_attr_rw(single_enter_load);
-gov_sys_pol_attr_rw(single_exit_load);
-gov_sys_pol_attr_rw(multi_enter_time);
-gov_sys_pol_attr_rw(multi_exit_time);
-gov_sys_pol_attr_rw(single_enter_time);
-gov_sys_pol_attr_rw(single_exit_time);
-gov_sys_pol_attr_rw(single_cluster0_min_freq);
-gov_sys_pol_attr_rw(multi_cluster0_min_freq);
 #endif
 
 static struct global_attr boostpulse_gov_sys =
@@ -1651,20 +1373,6 @@ static struct global_attr boostpulse_gov_sys =
 
 static struct freq_attr boostpulse_gov_pol =
 	__ATTR(boostpulse, 0200, NULL, store_boostpulse_gov_pol);
-#ifdef CONFIG_MODE_AUTO_CHANGE
-static struct global_attr cpu_util_gov_sys =
-	__ATTR(cpu_util, 0444, show_cpu_util_gov_sys, NULL);
-
-static struct freq_attr cpu_util_gov_pol =
-	__ATTR(cpu_util, 0444, show_cpu_util_gov_pol, NULL);
-#endif
-#ifdef CONFIG_PMU_COREMEM_RATIO
-static struct global_attr region_time_in_state_gov_sys =
-	__ATTR(region_time_in_state, 0440, show_region_time_in_state_gov_sys, NULL);
-
-static struct freq_attr region_time_in_state_gov_pol =
-	__ATTR(region_time_in_state, 0440, show_region_time_in_state_gov_pol, NULL);
-#endif
 
 /* One Governor instance for entire system */
 static struct attribute *interactive_attributes_gov_sys[] = {
@@ -1683,20 +1391,6 @@ static struct attribute *interactive_attributes_gov_sys[] = {
 	&mode_gov_sys.attr,
 	&enforced_mode_gov_sys.attr,
 	&param_index_gov_sys.attr,
-	&multi_enter_load_gov_sys.attr,
-	&multi_exit_load_gov_sys.attr,
-	&single_enter_load_gov_sys.attr,
-	&single_exit_load_gov_sys.attr,
-	&multi_enter_time_gov_sys.attr,
-	&multi_exit_time_gov_sys.attr,
-	&single_enter_time_gov_sys.attr,
-	&single_exit_time_gov_sys.attr,
-	&single_cluster0_min_freq_gov_sys.attr,
-	&multi_cluster0_min_freq_gov_sys.attr,
-	&cpu_util_gov_sys.attr,
-#endif
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	&region_time_in_state_gov_sys.attr,
 #endif
 	NULL,
 };
@@ -1723,20 +1417,6 @@ static struct attribute *interactive_attributes_gov_pol[] = {
 	&mode_gov_pol.attr,
 	&enforced_mode_gov_pol.attr,
 	&param_index_gov_pol.attr,
-	&multi_enter_load_gov_pol.attr,
-	&multi_exit_load_gov_pol.attr,
-	&single_enter_load_gov_pol.attr,
-	&single_exit_load_gov_pol.attr,
-	&multi_enter_time_gov_pol.attr,
-	&multi_exit_time_gov_pol.attr,
-	&single_enter_time_gov_pol.attr,
-	&single_exit_time_gov_pol.attr,
-	&single_cluster0_min_freq_gov_pol.attr,
-	&multi_cluster0_min_freq_gov_pol.attr,
-	&cpu_util_gov_pol.attr,
-#endif
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	&region_time_in_state_gov_pol.attr,
 #endif
 	NULL,
 };
@@ -1754,26 +1434,6 @@ static struct attribute_group *get_sysfs_attr(void)
 		return &interactive_attr_group_gov_sys;
 }
 
-#ifdef CONFIG_PMU_COREMEM_RATIO
-void pmu_suspend_cpu(int cpu)
-{
-	int ret;
-
-	ret = stop_counter_cpu(cpu);
-	if (ret)
-		pr_err("%s: Fail to stop counter. cpu: %d\n", __func__, cpu);
-}
-
-void pmu_resume_cpu(int cpu)
-{
-	int ret;
-
-	ret = start_counter_cpu(cpu);
-	if (ret)
-		pr_err("%s: Fail to start counter. cpu: %d\n", __func__, cpu);
-}
-#endif
-
 static int cpufreq_interactive_idle_notifier(struct notifier_block *nb,
 					     unsigned long val,
 					     void *data)
@@ -1788,46 +1448,19 @@ static struct notifier_block cpufreq_interactive_idle_nb = {
 	.notifier_call = cpufreq_interactive_idle_notifier,
 };
 
-#ifdef CONFIG_PMU_COREMEM_RATIO
-static int __cpuinit exynos_pmu_cpu_notifier(struct notifier_block *nfb,
-		unsigned long action, void *hcpu)
-{
-	int cpu = (unsigned long)hcpu;
-
-	switch (action & ~CPU_TASKS_FROZEN) {
-	case CPU_STARTING:
-	case CPU_DOWN_FAILED:
-		pmu_resume_cpu(cpu);
-		break;
-	case CPU_DYING:
-		pmu_suspend_cpu(cpu);
-		break;
-	}
-	return NOTIFY_OK;
-}
-
-static struct notifier_block __cpuinitdata exynos_pmu_cpu_notifier_block = {
-	.notifier_call = exynos_pmu_cpu_notifier,
-};
-#endif
-
 #ifdef CONFIG_MODE_AUTO_CHANGE
 static void cpufreq_param_set_init(struct cpufreq_interactive_tunables *tunables)
 {
 	unsigned int i;
 
-	tunables->multi_enter_load = DEFAULT_TARGET_LOAD * num_possible_cpus() / 2;
-
 	for (i = 0; i < MAX_PARAM_SET; i++) {
-		tunables->hispeed_freq_set[i] = 0;
-		tunables->go_hispeed_load_set[i] = tunables->go_hispeed_load;
 		tunables->target_loads_set[i] = tunables->target_loads;
 		tunables->ntarget_loads_set[i] = tunables->ntarget_loads;
-		tunables->min_sample_time_set[i] = tunables->min_sample_time;
-		tunables->timer_rate_set[i] = tunables->timer_rate;
+		tunables->hispeed_freq_set[i] = 0;
+		tunables->go_hispeed_load_set[i] = tunables->go_hispeed_load;
+
 		tunables->above_hispeed_delay_set[i] = tunables->above_hispeed_delay;
 		tunables->nabove_hispeed_delay_set[i] = tunables->nabove_hispeed_delay;
-		tunables->sampling_down_factor_set[i] = tunables->sampling_down_factor;
 	}
 }
 #endif
@@ -1843,9 +1476,6 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 	struct sched_param param = { .sched_priority = MAX_RT_PRIO-1 };
 	char speedchange_task_name[TASK_NAME_LEN];
 	unsigned long flags;
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	char regionchange_task_name[TASK_NAME_LEN];
-#endif
 
 	if (have_governor_per_policy())
 		tunables = policy->governor_data;
@@ -1882,21 +1512,7 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 			tunables->boostpulse_duration_val = DEFAULT_MIN_SAMPLE_TIME;
 			tunables->timer_slack_val = DEFAULT_TIMER_SLACK;
 #ifdef CONFIG_MODE_AUTO_CHANGE
-			tunables->multi_enter_time = DEFAULT_MULTI_ENTER_TIME;
-			tunables->multi_enter_load = 4 * DEFAULT_TARGET_LOAD;
-			tunables->multi_exit_time = DEFAULT_MULTI_EXIT_TIME;
-			tunables->multi_exit_load = 4 * DEFAULT_TARGET_LOAD;
-			tunables->single_enter_time = DEFAULT_SINGLE_ENTER_TIME;
-			tunables->single_enter_load = DEFAULT_TARGET_LOAD;
-			tunables->single_exit_time = DEFAULT_SINGLE_EXIT_TIME;
-			tunables->single_exit_load = DEFAULT_TARGET_LOAD;
-			tunables->single_cluster0_min_freq = DEFAULT_SINGLE_CLUSTER0_MIN_FREQ;
-			tunables->multi_cluster0_min_freq = DEFAULT_MULTI_CLUSTER0_MIN_FREQ;
-
 			cpufreq_param_set_init(tunables);
-#endif
-#ifdef CONFIG_PMU_COREMEM_RATIO
-			tunables->region_last_stat = jiffies;
 #endif
 		} else {
 			memcpy(tunables, tuned_parameters[policy->cpu], sizeof(*tunables));
@@ -1918,8 +1534,7 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 		if (!have_governor_per_policy())
 			common_tunables = tunables;
 
-		rc = sysfs_create_group(get_governor_parent_kobj(policy),
-				get_sysfs_attr());
+		rc = sysfs_create_group(get_governor_parent_kobj(policy), get_sysfs_attr());
 		if (rc) {
 			kfree(tunables);
 			policy->governor_data = NULL;
@@ -1930,9 +1545,6 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 
 		if (!policy->governor->initialized) {
 			idle_notifier_register(&cpufreq_interactive_idle_nb);
-#ifdef CONFIG_PMU_COREMEM_RATIO
-			register_cpu_notifier(&exynos_pmu_cpu_notifier_block);
-#endif
 			cpufreq_register_notifier(&cpufreq_notifier_block,
 					CPUFREQ_TRANSITION_NOTIFIER);
 		}
@@ -1944,9 +1556,6 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 			if (policy->governor->initialized == 1) {
 				cpufreq_unregister_notifier(&cpufreq_notifier_block,
 						CPUFREQ_TRANSITION_NOTIFIER);
-#ifdef CONFIG_PMU_COREMEM_RATIO
-				unregister_cpu_notifier(&exynos_pmu_cpu_notifier_block);
-#endif
 				idle_notifier_unregister(&cpufreq_interactive_idle_nb);
 			}
 
@@ -1985,10 +1594,11 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 			pcpu->target_freq = policy->cur;
 			pcpu->freq_table = freq_table;
 			pcpu->floor_freq = pcpu->target_freq;
-			pcpu->floor_validate_time =
+			pcpu->pol_floor_val_time =
 				ktime_to_us(ktime_get());
-			pcpu->hispeed_validate_time =
-				pcpu->floor_validate_time;
+			pcpu->loc_floor_val_time = pcpu->pol_floor_val_time;
+			pcpu->pol_hispeed_val_time = pcpu->pol_floor_val_time;
+			pcpu->loc_hispeed_val_time = pcpu->pol_floor_val_time;
 			down_write(&pcpu->enable_sem);
 			del_timer_sync(&pcpu->cpu_timer);
 			del_timer_sync(&pcpu->cpu_slack_timer);
@@ -2011,35 +1621,13 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 		sched_setscheduler_nocheck(tunables->speedchange_task, SCHED_FIFO, &param);
 		get_task_struct(tunables->speedchange_task);
 
-#ifdef CONFIG_PMU_COREMEM_RATIO
-		snprintf(regionchange_task_name, TASK_NAME_LEN, "region%d",
-					policy->cpu);
-
-		tunables->regionchange_task =
-			kthread_create(cpufreq_interactive_regionchange_task, NULL,
-					regionchange_task_name);
-		if (IS_ERR(tunables->regionchange_task)) {
-			kthread_stop(tunables->regionchange_task);
-			mutex_unlock(&gov_lock);
-			return PTR_ERR(tunables->regionchange_task);
-		}
-
-		sched_setscheduler_nocheck(tunables->regionchange_task, SCHED_FIFO, &param);
-		get_task_struct(tunables->regionchange_task);
-#endif
 
 #if defined(CONFIG_ARM_EXYNOS_MP_CPUFREQ) || defined(CONFIG_ARM_EXYNOS_SMP_CPUFREQ)
 		kthread_bind(tunables->speedchange_task, policy->cpu);
-#ifdef CONFIG_PMU_COREMEM_RATIO
-		kthread_bind(tunables->regionchange_task, policy->cpu);
-#endif
 #endif
 
 		/* NB: wake up so the thread does not look hung to the freezer */
 		wake_up_process_no_notif(tunables->speedchange_task);
-#ifdef CONFIG_PMU_COREMEM_RATIO
-		wake_up_process(tunables->regionchange_task);
-#endif
 
 		mutex_unlock(&gov_lock);
 		break;
@@ -2059,12 +1647,6 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 		put_task_struct(tunables->speedchange_task);
 		tunables->speedchange_task = NULL;
 
-#ifdef CONFIG_PMU_COREMEM_RATIO
-		kthread_stop(tunables->regionchange_task);
-		put_task_struct(tunables->regionchange_task);
-		tunables->regionchange_task = NULL;
-#endif
-
 		mutex_unlock(&gov_lock);
 		break;
 
@@ -2074,7 +1656,7 @@ static int cpufreq_governor_interactive(struct cpufreq_policy *policy,
 					policy->max, CPUFREQ_RELATION_H);
 		else if (policy->min > policy->cur)
 			__cpufreq_driver_target(policy,
-					policy->min, CPUFREQ_RELATION_C);
+					policy->min, CPUFREQ_RELATION_L);
 		for_each_cpu(j, policy->cpus) {
 			pcpu = &per_cpu(cpuinfo, j);
 
@@ -2346,9 +1928,6 @@ static int __init cpufreq_interactive_init(void)
 	}
 
 	spin_lock_init(&speedchange_cpumask_lock);
-#ifdef CONFIG_PMU_COREMEM_RATIO
-	spin_lock_init(&regionchange_cpumask_lock);
-#endif
 	mutex_init(&gov_lock);
 
 #ifdef CONFIG_ARCH_EXYNOS

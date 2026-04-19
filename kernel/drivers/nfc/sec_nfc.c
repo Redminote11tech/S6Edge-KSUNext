@@ -41,11 +41,10 @@
 #include <asm/uaccess.h>
 #include <linux/nfc/sec_nfc.h>
 #ifdef CONFIG_SEC_NFC_CLK_REQ
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
-#include <mach/exynos-fimc-is.h>
+#include <exynos-fimc-is.h>
+
 #include <linux/clk-provider.h>
-#endif
+
 #include <linux/interrupt.h>
 #endif
 #include <linux/wakelock.h>
@@ -54,9 +53,7 @@
 #ifdef CONFIG_SEC_NFC_LDO_CONTROL
 #include <linux/regulator/consumer.h>
 #endif
-#if defined(CONFIG_SOC_EXYNOS5433)
-#include <mach/regs-clock-exynos5433.h>
-#elif defined(CONFIG_SOC_EXYNOS7420)
+#if defined(CONFIG_SOC_EXYNOS7420)
 #include <mach/regs-clock-exynos7420.h>
 #endif
 
@@ -77,11 +74,6 @@ struct sec_nfc_i2c_info {};
 #ifdef CONFIG_ESE_SECURE
 #include <linux/smc.h>
 #endif
-
-#include <linux/moduleparam.h>
-
-static int wl_nfc = 2;
-module_param(wl_nfc, int, 0644);
 
 #define SEC_NFC_GET_INFO(dev) i2c_get_clientdata(to_i2c_client(dev))
 enum sec_nfc_irq {
@@ -113,10 +105,8 @@ struct sec_nfc_info {
 #ifdef	CONFIG_SEC_NFC_CLK_REQ
 	bool clk_ctl;
 	bool clk_state;
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
+
 	struct platform_device *pdev;
-#endif
 #endif
 };
 
@@ -155,7 +145,7 @@ static irqreturn_t sec_nfc_irq_thread_fn(int irq, void *dev_id)
 	mutex_unlock(&info->i2c_info.read_mutex);
 
 	wake_up_interruptible(&info->i2c_info.read_wait);
-	wake_lock_timeout(&info->nfc_wake_lock, wl_nfc*HZ);
+	wake_lock_timeout(&info->nfc_wake_lock, 2*HZ);
 
 	return IRQ_HANDLED;
 }
@@ -185,8 +175,7 @@ static ssize_t sec_nfc_read(struct file *file, char __user *buf,
 	}
 
 	mutex_lock(&info->i2c_info.read_mutex);
-	if(count == 0)
-	{
+	if (count == 0) {
 		if (info->i2c_info.read_irq >= SEC_NFC_INT)
 			info->i2c_info.read_irq--;
 		mutex_unlock(&info->i2c_info.read_mutex);
@@ -462,28 +451,14 @@ static irqreturn_t sec_nfc_clk_irq_thread(int irq, void *dev_id)
         dev_dbg(info->dev, "[NFC]Clock Interrupt is occurred!\n");
 	value = gpio_get_value(pdata->clk_req) > 0 ? true : false;
 
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
 	if (value == info->clk_state)
 		return IRQ_HANDLED;
-	if (value)
-	{
-#ifdef CONFIG_SOC_EXYNOS5433
-		clk_prepare_enable(pdata->gate_top_cam1);
-#endif
+
+	if (value) {
 		clk_prepare_enable(pdata->clk);
-	}
-	else
-	{
+	} else {
 		clk_disable_unprepare(pdata->clk);
-#ifdef CONFIG_SOC_EXYNOS5433
-		clk_disable_unprepare(pdata->gate_top_cam1);
-#endif
 	}
-#else
-	value = gpio_get_value(pdata->clk_req) > 0 ? 1 : 0;
-	gpio_set_value(pdata->clk, value);
-#endif
 
 	info->clk_state = value;
 
@@ -520,9 +495,6 @@ void sec_nfc_clk_ctl_disable(struct sec_nfc_info *info)
 	if (info->clk_state)
 	{
 		clk_disable_unprepare(pdata->clk);
-#ifdef CONFIG_SOC_EXYNOS5433
-		clk_disable_unprepare(pdata->gate_top_cam1);
-#endif
 	}
 	info->clk_state = false;
 	info->clk_ctl = false;
@@ -558,8 +530,7 @@ static void sec_nfc_set_mode(struct sec_nfc_info *info,
 	if (mode == SEC_NFC_MODE_BOOTLOADER)
 		if (pdata->firm) gpio_set_value(pdata->firm, SEC_NFC_FW_ON);
 
-	if (mode != SEC_NFC_MODE_OFF) 
-	{
+	if (mode != SEC_NFC_MODE_OFF) {
 		msleep(SEC_NFC_VEN_WAIT_TIME);
 		gpio_set_value(pdata->ven, SEC_NFC_PW_ON);
 		sec_nfc_clk_ctl_enable(info);
@@ -610,12 +581,7 @@ static long sec_nfc_ioctl(struct file *file, unsigned int cmd,
 
 		break;
 
-#if defined(CONFIG_SEC_NFC_PRODUCT_N3)
-	case SEC_NFC_SLEEP:
-	case SEC_NFC_WAKEUP:
-		break;
-
-#elif defined(CONFIG_SEC_NFC_PRODUCT_N5)
+#if defined(CONFIG_SEC_NFC_PRODUCT_N5)
 	case SEC_NFC_SLEEP:
 		if (info->mode != SEC_NFC_MODE_BOOTLOADER) {
 			if(wake_lock_active(&info->nfc_wake_lock))
@@ -767,8 +733,6 @@ static int sec_nfc_parse_dt(struct device *dev,
 }
 
 #ifdef CONFIG_SEC_NFC_CLK_REQ
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
 static int sec_nfc_clk_parse_dt(struct sec_nfc_info *info)
 {
 	struct sec_nfc_platform_data *pdata = info->pdata;
@@ -798,16 +762,8 @@ static int sec_nfc_clk_parse_dt(struct sec_nfc_info *info)
 		pr_err("%s: clk not found\n",__func__);
 		return -EPERM;
 	}
-#ifdef CONFIG_SOC_EXYNOS5433
-	pdata->gate_top_cam1 = samsung_clk_get_by_reg((unsigned long)EXYNOS5430_ENABLE_IP_TOP,6);
-	if(IS_ERR(pdata->gate_top_cam1)){
-		 pr_err("%s : cam1 clk not found\n", __func__);
-		 return -ENODEV;
-	}
-#endif
 	return 0;
 }
-#endif
 #endif
 #else
 static int sec_nfc_parse_dt(struct device *dev,
@@ -917,13 +873,8 @@ static ssize_t sec_nfc_test_show(struct class *class,
 					struct class_attribute *attr,
 					char *buf)
 {
-	char cmd[2][8] = {
-			{0x0, 0x1, 0x0, 0x0,}, /*bootloader fw check*/
-			{0x20, 0x03, 0x02, 0x01, 0x00,} /*check status on ON*/
-			};
+	char cmd[8] = {0x0, 0x1, 0x0, 0x0,}; /*bootloader fw check*/
 	char *msg[2] = {"FW_VER", "ON :"};
-	char cmd_len = 4;
-	int sel = 0;
 	enum sec_nfc_mode old_mode = g_nfc_info->mode;
 	int size;
 	int ret = 0;
@@ -931,35 +882,23 @@ static ssize_t sec_nfc_test_show(struct class *class,
 	on_nfc_test = true;
 	pr_info("NFC_TEST: mode = %d\n", old_mode);
 
-#if 0/* TODO */
-	if (old_mode == SEC_NFC_MODE_FIRMWARE)
-	{
-		sel = 0;
-		cmd_len = 4;
-	}
-	else
-#endif
-	{
-		sec_nfc_set_mode(g_nfc_info, SEC_NFC_MODE_BOOTLOADER);
-	}
-	ret = sec_nfc_i2c_write(cmd[sel], cmd_len);
-	if (ret < 0)
-	{
+	sec_nfc_set_mode(g_nfc_info, SEC_NFC_MODE_BOOTLOADER);
+	ret = sec_nfc_i2c_write(cmd, 4);
+	if (ret < 0) {
 		pr_info("NFC_TEST: i2c write error %d\n", ret);
 		size = sprintf(buf, "NFC_TEST: i2c write error %d\n", ret);
 		goto exit;
 	}
 	msleep(10);/* need wait? */
 	ret = sec_nfc_i2c_read(buf, 16);
-	if (ret < 0)
-	{
+	if (ret < 0) {
 		pr_info("NFC_TEST: i2c read error %d\n", ret);
 		size = sprintf(buf, "NFC_TEST: i2c read error %d\n", ret);
 		goto exit;
 	}
-	pr_info("NFC_TEST: %s: %02X %02X %02X %02X, mode: %d\n", msg[sel], buf[0], buf[1],
+	pr_info("NFC_TEST: %s: %02X %02X %02X %02X, mode: %d\n", msg[0], buf[0], buf[1],
 						buf[2], buf[3], g_nfc_info->mode);
-	size = sprintf(buf, "%s: %02X.%02X.%02X.%02X\n", msg[sel], buf[0], buf[1], buf[2],
+	size = sprintf(buf, "%s: %02X.%02X.%02X.%02X\n", msg[0], buf[0], buf[1], buf[2],
 						buf[3]);
 
 exit:
@@ -977,6 +916,15 @@ static ssize_t sec_nfc_test_store(struct class *dev,
 
 static CLASS_ATTR(test, 0664, sec_nfc_test_show, sec_nfc_test_store);
 #endif
+
+static ssize_t sec_nfc_support_show(struct class *class,
+					struct class_attribute *attr,
+					char *buf)
+{
+	pr_info("\n");
+	return 0;
+}
+static CLASS_ATTR(nfc_support, 0444, sec_nfc_support_show, NULL);
 
 static int __devinit __sec_nfc_probe(struct device *dev)
 {
@@ -1032,8 +980,6 @@ static int __devinit __sec_nfc_probe(struct device *dev)
 	}
 
 #ifdef CONFIG_SEC_NFC_CLK_REQ
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
 	info->pdev = kzalloc(sizeof(struct platform_device), GFP_KERNEL);
 	if (info->pdev == NULL) {
 		dev_err(dev, "failed to allocate memory for module data\n");
@@ -1047,7 +993,6 @@ static int __devinit __sec_nfc_probe(struct device *dev)
 		ret = -ENOMEM;
 		goto err_gpio_clk_parse;
 	}
-#endif
 #endif
 
 	ret = gpio_request(pdata->ven, "nfc_ven");
@@ -1081,6 +1026,15 @@ static int __devinit __sec_nfc_probe(struct device *dev)
 			pr_err("NFC: failed to create attr_test\n");
 	}
 #endif
+	nfc_class = class_create(THIS_MODULE, "nfc");
+	if (IS_ERR(&nfc_class))
+		pr_err("NFC: failed to create nfc class\n");
+	else {
+		ret = class_create_file(nfc_class, &class_attr_nfc_support);
+		if (ret)
+			pr_err("NFC: failed to create attr_nfc_support\n");
+	}
+
 	dev_dbg(dev, "%s: success info: %p, pdata %p\n", __func__, info, pdata);
 
 	return 0;
@@ -1090,12 +1044,9 @@ err_gpio_firm:
 err_gpio_ven:
 	misc_deregister(&info->miscdev);
 #ifdef CONFIG_SEC_NFC_CLK_REQ
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
 err_gpio_clk_parse:
 	kfree(info->pdev);
 err_get_pdev:
-#endif
 #endif
 err_dev_reg:
 	mutex_destroy(&info->mutex);
@@ -1124,10 +1075,7 @@ static int __devexit __sec_nfc_remove(struct device *dev)
 	wake_lock_destroy(&info->nfc_wake_lock);
 
 #ifdef CONFIG_SEC_NFC_CLK_REQ
-#if defined(CONFIG_SOC_EXYNOS5430) || defined(CONFIG_SOC_EXYNOS5433) || \
-	defined(CONFIG_SOC_EXYNOS7420)
 	kfree(info->pdev);
-#endif
 #endif
 	kfree(info);
 

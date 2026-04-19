@@ -24,7 +24,6 @@
 #include <plat/devs.h>
 #include <linux/sec_sysfs.h>
 #include <linux/kthread.h>
-#include <linux/variant_detection.h>
 
 #define TEST_MODE_TIME 10000
 #define MAX_INTENSITY		10000
@@ -36,6 +35,8 @@
 #define MAX77843_REG_MAINCTRL1_MRDBTMER_MASK	(0x7)
 #define MAX77843_REG_MAINCTRL1_MREN		(1 << 3)
 #define MAX77843_REG_MAINCTRL1_BIASEN		(1 << 7)
+
+#define VIB_BUFSIZE			100
 
 static struct device *motor_dev;
 
@@ -248,11 +249,7 @@ static struct max77843_haptic_platform_data *of_max77843_haptic_dt(struct device
 
 	printk("%s : start dt parsing\n", __func__);
 
-	if (variant_edge == IS_EDGE)
-		np_haptic = of_find_node_by_name(np_root, "haptic_E");
-	else
-		np_haptic = of_find_node_by_name(np_root, "haptic_F");
-
+	np_haptic = of_find_node_by_name(np_root, "haptic");
 	if (np_haptic == NULL) {
 		pr_err("[VIB] %s : error to get dt node\n", __func__);
 		goto err_parsing_dt;
@@ -358,7 +355,8 @@ static ssize_t store_period(struct device *dev,
 static ssize_t show_duty_period(struct device *dev,
 			struct device_attribute *attr, char *buf)
 {
-	return sprintf(buf, "duty: %u, period%u\n", g_hap_data->pdata->duty,
+	return snprintf(buf, VIB_BUFSIZE, "duty: %u, period%u\n",
+						g_hap_data->pdata->duty,
 						g_hap_data->pdata->period);
 }
 
@@ -418,8 +416,7 @@ static ssize_t intensity_show(struct device *dev,
 	struct max77843_haptic_data *drvdata
 		= container_of(tdev, struct max77843_haptic_data, tout_dev);
 
-	return sprintf(buf, "intensity: %u\n",
-			(drvdata->intensity * 100));
+	return snprintf(buf, VIB_BUFSIZE, "%u\n", drvdata->intensity);
 }
 
 static DEVICE_ATTR(intensity, 0660, intensity_show, intensity_store);

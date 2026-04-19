@@ -33,13 +33,13 @@
 #include <linux/irq.h>
 #include <linux/suspend.h>
 
-#include <mach/secos_booster.h>
-#include <mach/cpufreq.h>
+#include <soc/samsung/secos_booster.h>
+#include <soc/samsung/cpufreq.h>
 
 #include "platform.h"
 
-#define MID_CPUFREQ	1700000
-#define STB_CPUFREQ	1700000
+#define MID_CPUFREQ	1704000
+#define STB_CPUFREQ	1704000
 #define MIN_CPUFREQ	800000
 
 #define INT_PERFORMANCE	400000

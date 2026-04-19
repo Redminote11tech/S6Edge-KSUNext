@@ -33,7 +33,6 @@ config SOC_EXYNOS7420
 	depends on ARCH_EXYNOS7
 	select SAMSUNG_DMADEV
 	select CAL_SYS_PWRDOWN
-	select EXYNOS_SPI_RESET_DURING_DSTOP if CPU_IDLE
 	select SOC_SAMSUNG
 	help
 	  Enable EXYNOS7420 SoC support
@@ -64,7 +63,6 @@ config SOC_EXYNOS5433
 	select S5P_SLEEP if SUSPEND
 	select SAMSUNG_DMADEV
 	select EXYNOS_HSI2C_RESET_DURING_DSTOP if CPU_IDLE
-	select EXYNOS_SPI_RESET_DURING_DSTOP if CPU_IDLE
 	select CAL_SYS_PWRDOWN
 	help
 	  Enable EXYNOS5433 SoC support
@@ -108,23 +106,6 @@ config EXYNOS_ATAGS
 	  the traditional ATAGS boot format.
 	  Note that this option is not available for multiplatform builds.
 
-config EXYNOS5_DYNAMIC_CPU_HOTPLUG
-	bool "Dynamic CPU Hotplug support"
-	depends on !SOC_EXYNOS7580
-	depends on CPU_FREQ
-	help
-		Enable Dynamic CPU Hotplug
-
-config EXYNOS5_DYNAMIC_CPU_HOTPLUG_SLEEP_PREPARE
-        int "Activate number of cores when sleep"
-        depends on EXYNOS5_DYNAMIC_CPU_HOTPLUG
-        default 1
-        help
-          When gose to sleep, activate some cores for performace
-          during sleep/wakeup sequence.
-          This config set the number of activate cores.
-          defaut value is "4" to activate all cores in cluster0.
-
 config EXYNOS7580_DYNAMIC_CLUSTER_HOTPLUG
 	bool "Dynamic CLUSTER Hotplug support"
 	depends on SOC_EXYNOS7580
@@ -138,13 +119,6 @@ config EXYNOS_CONTENT_PATH_PROTECTION
 	default y
 	help
 	  Enable content path protection of EXYNOS.
-
-config EXYNOS5_SETUP_MIPIPHY
-	bool
-	depends on (VIDEO_EXYNOS_FIMC_IS || DECON_MIPI_DSI || EXYNOS_MIPI_DSI)
-	default y
-	help
-	  Compile in common setup code for MIPI-CSIS devices
 
 config SAMSUNG_PRODUCT_SHIP
 	bool "set up for product shipping"
@@ -307,10 +281,6 @@ config MACH_UNIVERSAL7580
 	  Select this if a fdt blob is available for the EXYNOS7580 SoC based board.
 endmenu
 
-# Reset IPs during LPA/DSTOP
-config EXYNOS_SPI_RESET_DURING_DSTOP
-	bool
-
 endif
 
 config MSM_HSIC_SYSMON
@@ -373,6 +343,7 @@ config RKP_DMAP_PROT
 	default n
 	help
 		Prevents unauthorized cred modification.
+
 config RKP_NS_PROT
 	bool "Protection for cred structure"
 	depends on (TIMA_RKP && RKP_KDP)
@@ -386,10 +357,67 @@ config SEC_BAT_AUT
 	help
 	  Samsung TN Bat Automation Test
 
-config DONT_UNIFY_ME_PLS
-	bool "Disable Unification."
+config BOARD_7420_UNIFY
+	bool "Unify different devices into 1 dt"
+	depends on SOC_EXYNOS7420
 	default n
-	help
-	  Disable unification when needed.
 
+config BOARD_ZEROFLTE
+	bool "Samsung Galaxy S6"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
 
+config BOARD_ZEROFLTE_UNI
+	bool "Samsung Galaxy S6 (F/I/S/K/W8/T)"
+	depends on SOC_EXYNOS7420 && BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZEROLTE
+	bool "Samsung Galaxy S6 Edge"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZEROLTE_UNI
+	bool "Samsung Galaxy S6 Edge (F/I/S/K/W8/T)"
+	depends on SOC_EXYNOS7420 && BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZEROFLTECAN
+	bool "Samsung Galaxy S6 (EarSmart variants)"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZEROLTECAN
+	bool "Samsung Galaxy S6 Edge (EarSmart variants)"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZENLTE
+	bool "Samsung Galaxy S6 Edge+"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_NOBLELTE
+	bool "Samsung Galaxy Note5"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZENLTECAN
+	bool "Samsung Galaxy S6 Edge+ (EarSmart variants)"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_NOBLELTECAN
+	bool "Samsung Galaxy Note5 (EarSmart variants)"
+	depends on SOC_EXYNOS7420 && !BOARD_7420_UNIFY
+	default n
+
+config BOARD_NOBLELTE_UNI 
+	bool "Samsung Galaxy Note5 (C/I/S/K/W8/T)"
+	depends on SOC_EXYNOS7420 && BOARD_7420_UNIFY
+	default n
+
+config BOARD_ZENLTE_UNI
+	bool "Samsung Galaxy S6 Edge+ (F/I/S/K/W8/T)"
+	depends on SOC_EXYNOS7420 && BOARD_7420_UNIFY
+	default n
