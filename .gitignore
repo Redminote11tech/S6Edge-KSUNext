@@ -89,5 +89,26 @@ kernel/arch/arm64/configs/tmp_defconfig
 *.swp
 .DS_Store
 
+# Kernel configuration + firmware generated during build
+kernel/.config
+kernel/.config.old
+kernel/.version
+kernel/.vmlinux.cmd
+kernel/**/*.cmd
+kernel/firmware/*_fw_*.h
+kernel/arch/arm64/kernel/vdso/vdso.so
+kernel/arch/arm64/kernel/vdso/vdso.so.dbg
+kernel/usr/initramfs_data.cpio*
+kernel/kernel/config_data.gz
+kernel/kernel/hz.bc
+kernel/kernel/timeconst.h
+
+# Logs pulled from device
+dmesg.txt
+last_kmsg.txt
+pstore/
+
 # Final flashable zip (built artifact — don't commit)
 CronosKSUNext-*.zip
+BlissKSUNext-*.zip
+.claude/
