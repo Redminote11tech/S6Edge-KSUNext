@@ -1914,6 +1914,11 @@ int get_dumpable(struct mm_struct *mm)
 	return __get_dumpable(mm->flags);
 }
 
+#ifdef CONFIG_KSU
+extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
+			       void *argv, void *envp, int *flags);
+#endif
+
 SYSCALL_DEFINE3(execve,
 		const char __user *, filename,
 		const char __user *const __user *, argv,
@@ -1953,7 +1958,14 @@ SYSCALL_DEFINE3(execve,
 #endif
 #endif	// End of CONFIG_SEC_RESTRICT_FORK
 
-	return do_execve(getname(filename), argv, envp);
+	{
+		struct filename *path = getname(filename);
+#ifdef CONFIG_KSU
+		int ksu_fd = AT_FDCWD;
+		ksu_handle_execveat(&ksu_fd, &path, (void *)argv, (void *)envp, NULL);
+#endif
+		return do_execve(path, argv, envp);
+	}
 }
 
 SYSCALL_DEFINE5(execveat,
@@ -1963,10 +1975,11 @@ SYSCALL_DEFINE5(execveat,
 		int, flags)
 {
 	int lookup_flags = (flags & AT_EMPTY_PATH) ? LOOKUP_EMPTY : 0;
-
-	return do_execveat(fd,
-			   getname_flags(filename, lookup_flags, NULL),
-			   argv, envp, flags);
+	struct filename *path = getname_flags(filename, lookup_flags, NULL);
+#ifdef CONFIG_KSU
+	ksu_handle_execveat(&fd, &path, (void *)argv, (void *)envp, &flags);
+#endif
+	return do_execveat(fd, path, argv, envp, flags);
 }
 
 #ifdef CONFIG_COMPAT
@@ -1974,7 +1987,12 @@ COMPAT_SYSCALL_DEFINE3(execve, const char __user *, filename,
 	const compat_uptr_t __user *, argv,
 	const compat_uptr_t __user *, envp)
 {
-	return compat_do_execve(getname(filename), argv, envp);
+	struct filename *path = getname(filename);
+#ifdef CONFIG_KSU
+	int ksu_fd = AT_FDCWD;
+	ksu_handle_execveat(&ksu_fd, &path, (void *)argv, (void *)envp, NULL);
+#endif
+	return compat_do_execve(path, argv, envp);
 }
 
 COMPAT_SYSCALL_DEFINE5(execveat, int, fd,
@@ -1984,9 +2002,10 @@ COMPAT_SYSCALL_DEFINE5(execveat, int, fd,
 		       int,  flags)
 {
 	int lookup_flags = (flags & AT_EMPTY_PATH) ? LOOKUP_EMPTY : 0;
-
-	return compat_do_execveat(fd,
-				  getname_flags(filename, lookup_flags, NULL),
-				  argv, envp, flags);
+	struct filename *path = getname_flags(filename, lookup_flags, NULL);
+#ifdef CONFIG_KSU
+	ksu_handle_execveat(&fd, &path, (void *)argv, (void *)envp, &flags);
+#endif
+	return compat_do_execveat(fd, path, argv, envp, flags);
 }
 #endif

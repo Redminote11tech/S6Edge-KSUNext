@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0
 #
-# Build Cronos kernel for Galaxy S6 Edge (SM-G925F, zerolte) with KernelSU-Next.
+# Build kernel for Galaxy S6 Edge (SM-G925F, zerolte) with KernelSU-Next.
 #
-# This script orchestrates GPL-2.0 kernel sources and is therefore itself
-# distributed under the GNU General Public License, version 2.
+# BlissRoms branch: base is LineageOS 20 (Android 13) universal7420 kernel.
 #
 # Upstream foundations (attribution):
-#   - Linux kernel                 GPL-2.0 (see kernel/COPYING)
-#   - Cronos_7420 by AnanJaser1211 GPL-2.0 (Exynos 7420 port, 2019)
-#   - KernelSU-Next legacy branch  GPL-3.0 (see kernel/KernelSU-Next/LICENSE)
-#   - AnyKernel3 by osm0sis        MIT     (see anykernel/LICENSE)
+#   - Linux kernel                  GPL-2.0 (see kernel/COPYING)
+#   - LineageOS 20 universal7420    GPL-2.0 (samsungexynos7420 / LOS-20 base)
+#   - KernelSU-Next legacy branch   GPL-3.0 (see kernel/KernelSU-Next/LICENSE)
+#   - AnyKernel3 by osm0sis         MIT     (see anykernel/LICENSE)
 set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -21,38 +20,27 @@ OUT="$ROOT/out"
 export ARCH=arm64
 export SUBARCH=arm64
 export CROSS_COMPILE="$TC"
-export ANDROID_MAJOR_VERSION=q
-export PLATFORM_VERSION=10.0.0
+export ANDROID_MAJOR_VERSION=t
+export PLATFORM_VERSION=13.0.0
 export KCFLAGS="-Wno-error"
 export HOSTCFLAGS="-fcommon -Wno-error"
 export HOSTCXXFLAGS="-fcommon -Wno-error"
 
-DEFCONFIG="zerolte_defconfig"
-HELIOS="helios_defconfig"
+DEFCONFIG="exynos7420-zerolte_defconfig"
 CONFIGS_DIR="$KERN/arch/arm64/configs"
 
 cd "$KERN"
-
-echo "==> Installing zero decon driver (S6 Edge)"
-rm -rf "$KERN/drivers/video/exynos/decon"
-cp -rf "$KERN/Cronos/video/decon_zero" "$KERN/drivers/video/exynos/decon"
 
 echo "==> Cleaning"
 make mrproper >/dev/null 2>&1 || true
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-echo "==> Preparing merged defconfig (zerolte + helios)"
-cp "$CONFIGS_DIR/$DEFCONFIG" "$CONFIGS_DIR/tmp_defconfig"
-cat "$CONFIGS_DIR/$HELIOS" >> "$CONFIGS_DIR/tmp_defconfig"
-
-echo "==> make tmp_defconfig"
-make tmp_defconfig
+echo "==> make $DEFCONFIG"
+make "$DEFCONFIG"
 
 echo "==> make Image + DTBs"
 make -j"$(nproc)" Image dtbs 2>&1 | tee "$ROOT/build.log"
-
-rm -f "$CONFIGS_DIR/tmp_defconfig"
 
 IMAGE="$KERN/arch/arm64/boot/Image"
 if [ ! -f "$IMAGE" ]; then
@@ -76,7 +64,7 @@ cp "$IMAGE" "$AK/Image"
 cat > "$AK/anykernel.sh" <<'AKSH'
 ### AnyKernel3 Ramdisk Mod Script
 properties() { '
-kernel.string=Cronos+KSUNext G925F
+kernel.string=LOS20+KSUNext G925F (BlissRoms)
 do.devicecheck=1
 do.modules=0
 do.systemless=1
@@ -99,7 +87,7 @@ flash_boot;
 AKSH
 
 cd "$AK"
-ZIPNAME="$ROOT/CronosKSUNext-G925F-$(date +%Y%m%d).zip"
+ZIPNAME="$ROOT/BlissKSUNext-G925F-$(date +%Y%m%d).zip"
 rm -f "$ZIPNAME"
 python3 - "$AK" "$ZIPNAME" <<'PYEOF'
 import os, sys, zipfile
