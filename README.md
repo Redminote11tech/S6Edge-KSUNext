@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-2.0 -->
 # S6Edge-KSUNext
 
 Cronos_7420 kernel for the **Samsung Galaxy S6 Edge (SM-G925F, codename `zerolte`)** with
@@ -147,16 +148,29 @@ KSU-Next targets 3.18+. The patches in this repo backport it to 3.10:
 
 ## Credits
 
-- [ananjaser1211/Cronos_7420](https://github.com/ananjaser1211) — Cronos kernel base
-- [KernelSU-Next](https://github.com/rifsxd/KernelSU-Next) — upstream KSU fork
-- [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) — flashable ZIP template
-- Google Android 4.9 aarch64 prebuilt GCC
+The entire kernel foundation — the Linux 3.10 Exynos 7420 port, the Samsung
+vendor tree adjustments, the `zero*` defconfigs, the decon_zero video stack,
+and the build conventions this repo follows — comes from **AnanJaser1211's
+Cronos_7420** (2019). KernelSU was never part of Cronos; this repository is
+the first-time integration of KernelSU-Next **v3.2.0-legacy** on top of that
+foundation.
+
+- [ananjaser1211/Cronos_7420](https://github.com/ananjaser1211) — Cronos kernel base (GPL-2.0)
+- [rifsxd/KernelSU-Next](https://github.com/rifsxd/KernelSU-Next) — KSU-Next, `v3.2.0-legacy` branch (GPL-3.0)
+- [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) — flashable ZIP template (MIT)
+- Google Android `ndk-r13-release` prebuilt `aarch64-linux-android-4.9` GCC
 
 ## License
 
-- Kernel source: GPL-2.0 (see `kernel/COPYING`)
-- AnyKernel3: MIT (see `anykernel/LICENSE`)
-- KernelSU-Next: GPL-3.0 (see `kernel/KernelSU-Next/LICENSE`)
+This repository is a composite work. See [`LICENSE`](LICENSE) at the repo
+root for the full breakdown. Short version:
 
-Build artifacts (`CronosKSUNext-G925F-*.zip`) are derived works under GPL-2.0 /
-GPL-3.0 as applicable.
+- Linux kernel + Cronos_7420 contributions: **GPL-2.0** (`kernel/COPYING`)
+- KernelSU-Next: **GPL-3.0** (`kernel/KernelSU-Next/LICENSE`)
+- AnyKernel3: **MIT** (`anykernel/LICENSE`)
+- Top-level integration files (`build.sh`, this README, `.gitignore`): **GPL-2.0**
+
+Build artifacts (`CronosKSUNext-G925F-*.zip`, `vmlinux`, `Image`) combine
+GPL-2.0 and GPL-3.0 code and are distributed under the terms of both. If you
+need a strictly GPL-2.0-only build, disable `CONFIG_KSU` in the defconfig
+before running `build.sh`.

@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
-# Build Cronos kernel for Galaxy S6 Edge (SM-G925F, zerolte) with KernelSU-Next
+# SPDX-License-Identifier: GPL-2.0
+#
+# Build Cronos kernel for Galaxy S6 Edge (SM-G925F, zerolte) with KernelSU-Next.
+#
+# This script orchestrates GPL-2.0 kernel sources and is therefore itself
+# distributed under the GNU General Public License, version 2.
+#
+# Upstream foundations (attribution):
+#   - Linux kernel                 GPL-2.0 (see kernel/COPYING)
+#   - Cronos_7420 by AnanJaser1211 GPL-2.0 (Exynos 7420 port, 2019)
+#   - KernelSU-Next legacy branch  GPL-3.0 (see kernel/KernelSU-Next/LICENSE)
+#   - AnyKernel3 by osm0sis        MIT     (see anykernel/LICENSE)
 set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"

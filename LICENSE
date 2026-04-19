@@ -1,0 +1,29 @@
+S6Edge-KSUNext is a composite work. Components retain their own licenses:
+
+  Component                      License        Location
+  -----------------------------  -------------  -------------------------------
+  Linux kernel (3.10 Cronos fork) GPL-2.0       kernel/COPYING
+  Cronos_7420 additions           GPL-2.0       kernel/cronos.sh (Apache-2.0
+                                                header on the build script;
+                                                kernel source contributions
+                                                inherit Linux GPL-2.0)
+  KernelSU-Next (legacy branch)   GPL-3.0       kernel/KernelSU-Next/LICENSE
+  AnyKernel3 template             MIT           anykernel/LICENSE
+
+The top-level integration files in this repository (`build.sh`, `README.md`,
+this `LICENSE`, `.gitignore`) are licensed GPL-2.0 to match the predominant
+kernel source they orchestrate.
+
+Combined binaries produced by the build (vmlinux, Image, the AnyKernel3 zip)
+contain a mix of GPL-2.0 and GPL-3.0 code; the combined work is distributed
+subject to the terms of both licenses. Users who require strict GPL-2.0-only
+output should disable CONFIG_KSU in the defconfig before building.
+
+Upstream attribution:
+
+  - Linux:          https://www.kernel.org (GPL-2.0)
+  - Cronos_7420:    AnanJaser1211  https://github.com/ananjaser1211
+  - KernelSU-Next:  rifsxd et al.  https://github.com/rifsxd/KernelSU-Next
+  - AnyKernel3:     osm0sis        https://github.com/osm0sis/AnyKernel3
+
+See the full text of each license in the files referenced above.
