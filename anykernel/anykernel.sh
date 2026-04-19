@@ -1,6 +1,6 @@
 ### AnyKernel3 Ramdisk Mod Script
 properties() { '
-kernel.string=Cronos+KSUNext G925F
+kernel.string=LOS20+KSUNext G925F (BlissRoms)
 do.devicecheck=1
 do.modules=0
 do.systemless=1

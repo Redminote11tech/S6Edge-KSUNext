@@ -255,6 +255,13 @@ ifeq ($(shell grep -q "strncpy_from_user_nofault" $(srctree)/include/linux/uacce
 ccflags-y += -DKSU_OPTIONAL_STRNCPY
 endif
 
+# Some older kernels (e.g. 3.10 LOS backports) pulled struct dir_context
+# from >=3.11 while still identifying as 3.10. Probe the header directly
+# so we don't collide with our shim.
+ifeq ($(shell grep -q "^struct dir_context" $(srctree)/include/linux/fs.h; echo $$?),0)
+ccflags-y += -DKSU_HAS_DIR_CONTEXT
+endif
+
 ifeq ($(shell grep -q "ssize_t kernel_read" $(srctree)/fs/read_write.c; echo $$?),0)
 ccflags-y += -DKSU_OPTIONAL_KERNEL_READ
 endif

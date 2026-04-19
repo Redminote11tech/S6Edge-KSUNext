@@ -48,18 +48,11 @@ if [ ! -f "$IMAGE" ]; then
 	exit 1
 fi
 
-echo "==> Building concatenated DTB for S6 Edge"
-DTBDIR="$KERN/arch/arm64/boot/dts"
-DTBTOOL="$KERN/scripts/dtbTool/dtbTool"
-if [ ! -x "$DTBTOOL" ]; then
-	make -C "$KERN/scripts/dtbTool" >/dev/null 2>&1 || true
-fi
-"$DTBTOOL" -o "$KERN/dtb.img" -d "$DTBDIR/" -s 2048 || true
-
 echo "==> Packaging AnyKernel3 zip"
+# LOS-20 doesn't ship scripts/dtbTool; rely on AnyKernel3 preserving the
+# device's existing DTB from the current boot image rather than replacing it.
 AK="$ROOT/anykernel"
 cp "$IMAGE" "$AK/Image"
-[ -f "$KERN/dtb.img" ] && cp "$KERN/dtb.img" "$AK/dtb"
 
 cat > "$AK/anykernel.sh" <<'AKSH'
 ### AnyKernel3 Ramdisk Mod Script
