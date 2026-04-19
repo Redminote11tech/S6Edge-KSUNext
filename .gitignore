@@ -1,0 +1,93 @@
+# Toolchain (download separately)
+toolchain/
+
+# Build artifacts
+out/
+build.log
+*.log
+
+# Kernel build artifacts
+kernel/**/*.o
+kernel/**/*.o.d
+kernel/**/*.o.cmd
+kernel/**/*.o.tmp
+kernel/**/*.a
+kernel/**/*.ko
+kernel/**/*.mod
+kernel/**/*.mod.c
+kernel/**/.*.o.cmd
+kernel/**/.*.d
+kernel/**/.*.tmp
+kernel/**/.tmp_*
+kernel/**/modules.order
+kernel/**/modules.builtin*
+kernel/**/Module.symvers
+kernel/**/.config.old
+kernel/**/built-in.o
+kernel/**/built-in.a
+kernel/**/*.s
+kernel/**/*.S.gz
+kernel/**/.built-in.o.cmd
+
+# Generated sources
+kernel/include/config/
+kernel/include/generated/
+kernel/arch/*/include/generated/
+kernel/scripts/basic/fixdep
+kernel/scripts/kconfig/*.o
+kernel/scripts/kconfig/conf
+kernel/scripts/kconfig/mconf
+kernel/scripts/kconfig/nconf
+kernel/scripts/kconfig/qconf
+kernel/scripts/kconfig/gconf
+kernel/scripts/kconfig/zconf.lex.c
+kernel/scripts/kconfig/zconf.hash.c
+kernel/scripts/mod/devicetable-offsets.h
+kernel/scripts/mod/elfconfig.h
+kernel/scripts/mod/mk_elfconfig
+kernel/scripts/mod/modpost
+kernel/scripts/recordmcount
+kernel/scripts/dtc/dtc
+kernel/scripts/dtc/*.o
+kernel/scripts/dtc/dtc-lexer.lex.c
+kernel/scripts/dtc/dtc-parser.tab.c
+kernel/scripts/dtc/dtc-parser.tab.h
+kernel/scripts/genksyms/genksyms
+kernel/scripts/genksyms/lex.lex.c
+kernel/scripts/genksyms/keywords.hash.c
+kernel/scripts/genksyms/parse.tab.c
+kernel/scripts/genksyms/parse.tab.h
+kernel/scripts/pnmtologo
+kernel/scripts/bin2c
+kernel/scripts/conmakehash
+kernel/scripts/sortextable
+kernel/scripts/asn1_compiler
+kernel/tools/
+
+# Outputs
+kernel/vmlinux
+kernel/vmlinux.o
+kernel/System.map
+kernel/arch/arm64/boot/Image
+kernel/arch/arm64/boot/Image.gz
+kernel/arch/arm64/boot/dts/**/*.dtb
+kernel/arch/arm64/boot/dtb.img
+
+# AnyKernel3 runtime artifacts
+anykernel/Image
+anykernel/Image.gz
+anykernel/dtb
+anykernel/dtb.img
+anykernel/*.zip
+
+# Defconfig scratch file
+kernel/arch/arm64/configs/tmp_defconfig
+
+# Editor/OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Final flashable zip (built artifact — don't commit)
+CronosKSUNext-*.zip
