@@ -1,2 +1,4 @@
 userspace
-manager
+# Don't ignore kernel/manager/ — that's our kernel-side throne tracker.
+# The upstream `manager/` rule was meant for the Android APK dir.
+/manager
