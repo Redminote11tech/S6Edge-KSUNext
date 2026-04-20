@@ -75,7 +75,7 @@ kernel/arch/arm64/boot/dtb.img
 
 # AnyKernel3 runtime artifacts
 anykernel/Image
-anykernel/Image.gz
+anykernel/Image.*
 anykernel/dtb
 anykernel/dtb.img
 anykernel/*.zip

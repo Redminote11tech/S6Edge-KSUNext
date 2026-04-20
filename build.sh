@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0
 #
-# Build kernel for Galaxy S6 Edge (SM-G925F, zerolte) with KernelSU-Next.
+# Build kernel for Samsung universal7420 family (Galaxy S6, S6 Edge,
+# S6 Edge+, Note 5) with KernelSU-Next. Produces one flashable AnyKernel3
+# zip containing per-variant Images; the recovery script detects the
+# device at flash time and selects the matching Image.
 #
 # Base: LineageOS 20 (Android 13) universal7420 kernel (Linux 3.10.108).
 #
@@ -16,6 +19,7 @@ set -o pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 KERN="$ROOT/kernel"
 TC="$ROOT/toolchain/bin/aarch64-linux-android-"
+AK="$ROOT/anykernel"
 
 if [ ! -x "${TC}gcc" ]; then
 	echo "ERROR: toolchain not found at ${TC}gcc"
@@ -43,64 +47,113 @@ export HOSTCXXFLAGS="-fcommon -Wno-error"
 export KSU_VERSION_OVERRIDE=33110
 export KSU_TAG_OVERRIDE=v3.2.0-legacy-los20
 
-DEFCONFIG="exynos7420-zerolte_defconfig"
+# All four universal7420 variants share the same kernel source — only the
+# defconfig differs (panel/sensors/modem). Build each in turn and stash
+# the resulting Image under anykernel/ as Image.<codename>.
+VARIANTS=(zerolte zeroflte zenlte noblelte)
 
 cd "$KERN"
 
-echo "==> Cleaning"
-# mrproper can fail silently on a half-clean tree, and changes to build.sh
-# itself (e.g. KSU_VERSION_OVERRIDE bumps) don't invalidate any kernel
-# make targets — so nuke the artifacts we care about explicitly to force
-# a real rebuild every time.
+# Clean slate for all variants up front. Changes to build.sh (e.g.
+# KSU_VERSION_OVERRIDE bumps) don't invalidate any kernel make targets,
+# so we nuke the artifacts explicitly to force a real rebuild.
+echo "==> Initial clean"
 make mrproper 2>&1 | tail -5 || true
 rm -f arch/arm64/boot/Image arch/arm64/boot/Image.gz vmlinux System.map
 find . -name '*.o' -delete 2>/dev/null || true
 
-echo "==> make $DEFCONFIG"
-make "$DEFCONFIG"
+# Drop any stale per-variant Images from a previous run.
+rm -f "$AK"/Image "$AK"/Image.*
 
-echo "==> make Image + DTBs"
-make -j"$(nproc)" Image dtbs 2>&1 | tee "$ROOT/build.log"
+BUILD_LOG="$ROOT/build.log"
+: > "$BUILD_LOG"
 
-IMAGE="$KERN/arch/arm64/boot/Image"
-if [ ! -f "$IMAGE" ]; then
-	echo "ERROR: kernel Image not produced"
-	exit 1
-fi
+for VARIANT in "${VARIANTS[@]}"; do
+	DEFCONFIG="exynos7420-${VARIANT}_defconfig"
+	echo ""
+	echo "================================================================"
+	echo "==> Building $VARIANT ($DEFCONFIG)"
+	echo "================================================================"
 
-echo "==> Packaging AnyKernel3 zip"
+	# Between variants: `make clean` wipes all built objects but keeps
+	# host-side tools under scripts/ (which are slow to rebuild and
+	# variant-independent). Then nuke .config so defconfig regenerates
+	# fresh — kbuild reuses .cmd tracking to rebuild only the files
+	# whose config footprint actually changed, but `make clean` here
+	# guarantees we never ship a stale .o from a previous variant.
+	make clean 2>&1 | tail -3 || true
+	rm -f .config arch/arm64/boot/Image arch/arm64/boot/Image.gz
+
+	make "$DEFCONFIG"
+	make -j"$(nproc)" Image 2>&1 | tee -a "$BUILD_LOG"
+
+	IMAGE="$KERN/arch/arm64/boot/Image"
+	if [ ! -f "$IMAGE" ]; then
+		echo "ERROR: $VARIANT Image not produced"
+		exit 1
+	fi
+
+	cp "$IMAGE" "$AK/Image.$VARIANT"
+	echo "==> $VARIANT Image staged: $AK/Image.$VARIANT ($(stat -c%s "$AK/Image.$VARIANT") bytes)"
+done
+
+echo ""
+echo "==> All variants built. Packaging universal AnyKernel3 zip."
 # LOS-20 doesn't ship scripts/dtbTool; rely on AnyKernel3 preserving the
 # device's existing DTB from the current boot image rather than replacing it.
-AK="$ROOT/anykernel"
-cp "$IMAGE" "$AK/Image"
 
 cat > "$AK/anykernel.sh" <<'AKSH'
 ### AnyKernel3 Ramdisk Mod Script
 properties() { '
-kernel.string=LOS20+KSUNext G925F
-do.devicecheck=1
+kernel.string=LOS20+KSUNext universal7420 (S6 / S6 Edge / S6 Edge+ / Note 5)
+do.devicecheck=0
 do.modules=0
 do.systemless=1
 do.cleanup=1
 do.cleanuponabort=0
-device.name1=zerolte
-device.name2=zeroltexx
-device.name3=SM-G925F
-device.name4=zerolteks
-device.name5=zeroltektt
 supported.versions=
 supported.patchlevels=
 '; }
 block=/dev/block/platform/15570000.ufs/by-name/BOOT;
 is_slot_device=0;
 ramdisk_compression=auto;
+
 . tools/ak3-core.sh;
+
+# Device detection: map ro.product.device / ro.product.vendor.device to
+# one of our four built variants, then swap in the matching Image.
+DEVICE=$(file_getprop /system/build.prop ro.product.device 2>/dev/null);
+[ -z "$DEVICE" ] && DEVICE=$(file_getprop /system/build.prop ro.product.vendor.device 2>/dev/null);
+[ -z "$DEVICE" ] && DEVICE=$(getprop ro.product.device 2>/dev/null);
+[ -z "$DEVICE" ] && DEVICE=$(getprop ro.product.vendor.device 2>/dev/null);
+
+ui_print " ";
+ui_print "Detected device: $DEVICE";
+
+case "$DEVICE" in
+	zerolte*|zeroltexx|zerolteks|zeroltektt)   VARIANT=zerolte ;;
+	zeroflte*|zerofltexx|zerofltelgt|zerofltektt|zerofltelra) VARIANT=zeroflte ;;
+	zenlte*|zenltexx|zenltekx|zenltektt|zenltelgt) VARIANT=zenlte ;;
+	noblelte*|noblelteks|noblelteskt|nobleltektt|nobleltelgt) VARIANT=noblelte ;;
+	*)
+		ui_print " ";
+		ui_print "ERROR: unsupported device ($DEVICE).";
+		ui_print "Supported codenames: zerolte, zeroflte, zenlte, noblelte.";
+		abort;
+		;;
+esac
+
+ui_print "Selected kernel variant: $VARIANT";
+ui_print " ";
+
+cp -f "$home/Image.$VARIANT" "$home/Image";
+
 split_boot;
 flash_boot;
 AKSH
 
 cd "$AK"
-ZIPNAME="$ROOT/LOS20-KSUNext-G925F-$(date +%Y%m%d).zip"
+ZIPNAME="$ROOT/LOS20-KSUNext-universal7420-$(date +%Y%m%d).zip"
 rm -f "$ZIPNAME"
 python3 - "$AK" "$ZIPNAME" <<'PYEOF'
 import os, sys, zipfile
@@ -108,6 +161,9 @@ src, out = sys.argv[1], sys.argv[2]
 skip_dirs = {".git"}
 skip_exts = {".zip"}
 skip_files = {"README.md", ".gitignore", ".gitattributes"}
+# The generic "Image" slot stays empty in the zip — the anykernel.sh
+# copies the per-variant Image.<codename> into place at flash time.
+skip_files.add("Image")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for root, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
@@ -119,7 +175,10 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.write(full, arc)
 print("ZIP:", out)
 PYEOF
+
 echo ""
 echo "==> Done."
-echo "    Image : $IMAGE"
-echo "    ZIP   : $ZIPNAME"
+for v in "${VARIANTS[@]}"; do
+	echo "    Image.$v : $AK/Image.$v"
+done
+echo "    ZIP       : $ZIPNAME"

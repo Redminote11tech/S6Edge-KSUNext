@@ -1,10 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-2.0 -->
 # S6Edge-KSUNext
 
-Kernel for the **Samsung Galaxy S6 Edge (SM-G925F, codename `zerolte`)** with
-**KernelSU-Next (legacy branch)** integrated.
+Kernel for the Samsung **universal7420** family — Galaxy **S6** (`zeroflte`),
+**S6 Edge** (`zerolte`), **S6 Edge+** (`zenlte`), and **Note 5** (`noblelte`) —
+with **KernelSU-Next (legacy branch)** integrated.
 
-Flashable output: `LOS20-KSUNext-G925F-<YYYYMMDD>.zip` (AnyKernel3).
+Flashable output: `LOS20-KSUNext-universal7420-<YYYYMMDD>.zip` (AnyKernel3).
+One zip, device auto-detected at flash time.
 
 ## Branches
 
@@ -22,15 +24,21 @@ manual hooks there. It targets LineageOS 20 directly and should work on any
 LOS-20-derived ROM (VoltageOS, ArrowOS, etc.) that uses the same
 universal7420 device tree.
 
-## Supported device
+## Supported devices
 
-| Field | Value |
-| --- | --- |
-| Model | Samsung Galaxy S6 Edge |
-| Variant | SM-G925F (international, non-US) |
-| Codename | `zerolte` |
-| SoC | Samsung Exynos 7420 (arm64) |
-| Kernel base (this branch) | Linux 3.10.108 (LineageOS 20 samsungexynos7420) |
+All four universal7420 devices share the same kernel source — only the
+defconfig differs (panel/sensors/modem bits). The release zip is a single
+flashable that selects the right Image at install time.
+
+| Model | Codename | Example SKUs |
+| --- | --- | --- |
+| Galaxy S6 | `zeroflte` | SM-G920F/I/K/L/S |
+| Galaxy S6 Edge | `zerolte` | SM-G925F/I/K/L/S |
+| Galaxy S6 Edge+ | `zenlte` | SM-G928F/C/G/N0 |
+| Galaxy Note 5 | `noblelte` | SM-N920C/I/K/S/T |
+
+SoC: **Samsung Exynos 7420** (arm64). Kernel base (this branch):
+**Linux 3.10.108** from the LineageOS 20 `samsungexynos7420` tree.
 
 ## What's in the tree
 
@@ -68,17 +76,26 @@ git clone --depth 1 -b ndk-r13-release \
 
 What it does:
 
-1. `make mrproper`, clean `out/`.
-2. `make exynos7420-zerolte_defconfig`.
-3. `make -j$(nproc) Image dtbs` in-tree.
-4. Pack `arch/arm64/boot/Image` (+ optional concat DTB) into `anykernel/`, zip
-   the AnyKernel3 tree into `LOS20-KSUNext-G925F-<date>.zip`.
+1. `make mrproper` + explicit artifact wipe.
+2. For each variant (`zerolte`, `zeroflte`, `zenlte`, `noblelte`):
+   - `make clean` (preserves host tools), reset `.config`.
+   - `make exynos7420-<variant>_defconfig`.
+   - `make -j$(nproc) Image` in-tree.
+   - Stash the resulting Image as `anykernel/Image.<variant>`.
+3. Generate a device-detecting `anykernel.sh` and zip the AnyKernel3 tree
+   into `LOS20-KSUNext-universal7420-<date>.zip`.
+
+The zip is a single flashable covering all four devices; the recovery
+script reads `ro.product.device` at install time and copies the matching
+`Image.<variant>` into place before flashing.
 
 ## Flashing
 
 Reboot into TWRP (or compatible recovery) and flash the generated
-`LOS20-KSUNext-G925F-<date>.zip`. AnyKernel3 repacks the device's current boot
-image with the new `Image`. Then install the KernelSU-Next manager APK
+`LOS20-KSUNext-universal7420-<date>.zip`. AnyKernel3 detects the device,
+picks the right per-variant Image, and repacks the current boot image.
+If you flash on an unsupported codename the script aborts cleanly — your
+boot image is not touched. Then install the KernelSU-Next manager APK
 (v3.1.0 or v3.2.0; see *KernelSU-Next manager version* below).
 
 ## KernelSU-Next integration notes
@@ -123,7 +140,10 @@ KSU-Next targets 3.18+. The shims in this repo backport it to 3.10:
 - **Kbuild hook-detection grep** — scans both `kernel/sys.c` and `kernel/reboot.c`
   since 3.10 has no `reboot.c`.
 
-### Defconfig changes (`arch/arm64/configs/exynos7420-zerolte_defconfig`)
+### Defconfig changes
+
+Applied identically to all four variants:
+`exynos7420-{zerolte,zeroflte,zenlte,noblelte}_defconfig`.
 
 ```
 CONFIG_KSU=y
@@ -175,8 +195,10 @@ not having any other way to detect feature availability.
 - First manager open after boot may show "not working" briefly; reopening the
   app shows it crowned and working. This is a cosmetic artefact of the lazy
   bootstrap running inside the first `sys_reboot` call.
-- Only `exynos7420-zerolte_defconfig` is built; other S6 variants (`zeroflte`,
-  `noblelte`, `zenlte`) need a parallel defconfig pass.
+- Only `zerolte` is routinely flash-tested (it's the only device in hand).
+  The `zeroflte`, `zenlte`, and `noblelte` builds compile from the same
+  source against their own defconfigs and are produced/shipped, but have
+  not been personally verified on-device — reports welcome.
 
 ## Credits
 
