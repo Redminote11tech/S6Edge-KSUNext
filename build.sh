@@ -11,11 +11,18 @@
 #   - KernelSU-Next legacy branch   GPL-3.0 (see kernel/KernelSU-Next/LICENSE)
 #   - AnyKernel3 by osm0sis         MIT     (see anykernel/LICENSE)
 set -e
+set -o pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 KERN="$ROOT/kernel"
 TC="$ROOT/toolchain/bin/aarch64-linux-android-"
-OUT="$ROOT/out"
+
+if [ ! -x "${TC}gcc" ]; then
+	echo "ERROR: toolchain not found at ${TC}gcc"
+	echo "       clone the aarch64-linux-android-4.9 ndk-r13-release prebuilt"
+	echo "       into ./toolchain — see README.md (Installing the toolchain)."
+	exit 1
+fi
 
 export ARCH=arm64
 export SUBARCH=arm64
@@ -34,10 +41,9 @@ export HOSTCXXFLAGS="-fcommon -Wno-error"
 # All ioctls the gate implies (SET_SEPOLICY, SET_INIT_PGRP, app-profile v2)
 # are present in our vendored KSU-Next tree already.
 export KSU_VERSION_OVERRIDE=33110
-export KSU_TAG_OVERRIDE=v3.2.0-legacy-blissroms
+export KSU_TAG_OVERRIDE=v3.2.0-legacy-los20
 
 DEFCONFIG="exynos7420-zerolte_defconfig"
-CONFIGS_DIR="$KERN/arch/arm64/configs"
 
 cd "$KERN"
 
@@ -49,8 +55,6 @@ echo "==> Cleaning"
 make mrproper 2>&1 | tail -5 || true
 rm -f arch/arm64/boot/Image arch/arm64/boot/Image.gz vmlinux System.map
 find . -name '*.o' -delete 2>/dev/null || true
-rm -rf "$OUT"
-mkdir -p "$OUT"
 
 echo "==> make $DEFCONFIG"
 make "$DEFCONFIG"
@@ -118,5 +122,4 @@ PYEOF
 echo ""
 echo "==> Done."
 echo "    Image : $IMAGE"
-echo "    DTB   : $KERN/dtb.img"
 echo "    ZIP   : $ZIPNAME"
