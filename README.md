@@ -11,16 +11,16 @@ Flashable output: `LOS20-KSUNext-G925F-<YYYYMMDD>.zip` (AnyKernel3).
 | Branch | Base | Target ROM |
 | --- | --- | --- |
 | `main` | Cronos_7420 (ananjaser1211, 2019, Linux 3.10.61) | Samsung stock / older ROMs |
-| `BlissRoms` | LineageOS 20 universal7420 (Linux 3.10.108) | LineageOS 20 (Android 13) and derivatives |
+| `LOS20` | LineageOS 20 universal7420 (Linux 3.10.108) | LineageOS 20 (Android 13) and derivatives |
 
 The `main` branch reproduces the original Cronos + KSU-Next integration. It
 panics early in driver probe on modern Android 13/14 userspace because Cronos
 never received the Samsung-driver bugfixes that Samsung / LineageOS accumulated
-post-2019. The `BlissRoms` branch swaps the kernel base to the LOS-20
+post-2019. The `LOS20` branch swaps the kernel base to the LOS-20
 universal7420 tree (which those fixes merged into) and re-applies the KSU
-manual hooks there. Despite the branch name, it targets LineageOS 20 directly
-and should work on any LOS-20-derived ROM (VoltageOS, ArrowOS, etc.) that
-uses the same universal7420 device tree.
+manual hooks there. It targets LineageOS 20 directly and should work on any
+LOS-20-derived ROM (VoltageOS, ArrowOS, etc.) that uses the same
+universal7420 device tree.
 
 ## Supported device
 

@@ -80,7 +80,7 @@ endif
 
 # Calculate version if git version is available
 ifneq ($(KSU_VERSION_OVERRIDE),)
-# BlissRoms: explicit override since we vendor KSU-Next as plain files,
+# Explicit override since we vendor KSU-Next as plain files,
 # so upstream's git-rev-count detection short-circuits to fallback=1 and
 # the manager rejects the driver as "NON-GKI not supported".
 KSU_VERSION := $(KSU_VERSION_OVERRIDE)
