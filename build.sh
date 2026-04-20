@@ -3,7 +3,7 @@
 #
 # Build kernel for Galaxy S6 Edge (SM-G925F, zerolte) with KernelSU-Next.
 #
-# BlissRoms branch: base is LineageOS 20 (Android 13) universal7420 kernel.
+# Base: LineageOS 20 (Android 13) universal7420 kernel (Linux 3.10.108).
 #
 # Upstream foundations (attribution):
 #   - Linux kernel                  GPL-2.0 (see kernel/COPYING)
@@ -26,13 +26,29 @@ export KCFLAGS="-Wno-error"
 export HOSTCFLAGS="-fcommon -Wno-error"
 export HOSTCXXFLAGS="-fcommon -Wno-error"
 
+# KernelSU-Next vendors as plain files in this tree (not a submodule), so
+# upstream's Kbuild can't git-rev-count a version and falls back to 1, which
+# the manager rejects as "NON-GKI not supported". Report a sane version.
+# Scheme (from KSU-Next Kbuild): 30000 + commit_count + 150. Must clear
+# the v3.2.0 manager's MINIMAL_SUPPORTED_KERNEL=33110 gate (Natives.kt).
+# All ioctls the gate implies (SET_SEPOLICY, SET_INIT_PGRP, app-profile v2)
+# are present in our vendored KSU-Next tree already.
+export KSU_VERSION_OVERRIDE=33110
+export KSU_TAG_OVERRIDE=v3.2.0-legacy-blissroms
+
 DEFCONFIG="exynos7420-zerolte_defconfig"
 CONFIGS_DIR="$KERN/arch/arm64/configs"
 
 cd "$KERN"
 
 echo "==> Cleaning"
-make mrproper >/dev/null 2>&1 || true
+# mrproper can fail silently on a half-clean tree, and changes to build.sh
+# itself (e.g. KSU_VERSION_OVERRIDE bumps) don't invalidate any kernel
+# make targets — so nuke the artifacts we care about explicitly to force
+# a real rebuild every time.
+make mrproper 2>&1 | tail -5 || true
+rm -f arch/arm64/boot/Image arch/arm64/boot/Image.gz vmlinux System.map
+find . -name '*.o' -delete 2>/dev/null || true
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
@@ -57,7 +73,7 @@ cp "$IMAGE" "$AK/Image"
 cat > "$AK/anykernel.sh" <<'AKSH'
 ### AnyKernel3 Ramdisk Mod Script
 properties() { '
-kernel.string=LOS20+KSUNext G925F (BlissRoms)
+kernel.string=LOS20+KSUNext G925F
 do.devicecheck=1
 do.modules=0
 do.systemless=1
@@ -80,7 +96,7 @@ flash_boot;
 AKSH
 
 cd "$AK"
-ZIPNAME="$ROOT/BlissKSUNext-G925F-$(date +%Y%m%d).zip"
+ZIPNAME="$ROOT/LOS20-KSUNext-G925F-$(date +%Y%m%d).zip"
 rm -f "$ZIPNAME"
 python3 - "$AK" "$ZIPNAME" <<'PYEOF'
 import os, sys, zipfile

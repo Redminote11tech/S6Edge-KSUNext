@@ -19,6 +19,8 @@
 #include "arch.h"
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_identity.h"
+#include "manager/throne_tracker.h"
+#include "selinux/selinux.h"
 
 #include "tiny_sulog.h"
 
@@ -92,6 +94,26 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 #else
 		__close_fd(current->files, fd);
 #endif
+		}
+		// On this 3.10 LOS-20 kernel the /system/bin/init second_stage
+		// execve detection never fires, so apply_kernelsu_rules() +
+		// setup_ksu_cred() that normally run from there are skipped.
+		// Without the ksu SELinux domain injected, every transive_to_domain
+		// and track_throne /data/app read fails with EINVAL. Drive the
+		// whole late-load-style bootstrap once here, lazily, at the first
+		// manager sys_reboot install-fd — by that point sepolicy is loaded
+		// and /data is mounted.
+		static bool ksu_lazy_bootstrap_done = false;
+		if (!ksu_lazy_bootstrap_done) {
+			ksu_lazy_bootstrap_done = true;
+			pr_info("lazy bootstrap: applying ksu sepolicy rules\n");
+			apply_kernelsu_rules();
+			cache_sid();
+			setup_ksu_cred();
+		}
+		if (!ksu_is_manager_appid_valid()) {
+			pr_info("sys_reboot install-fd: manager not crowned, triggering track_throne\n");
+			track_throne(false);
 		}
 		return 0;
 	}

@@ -30,6 +30,12 @@ void on_post_fs_data(void)
 	ksu_observer_init();
 	// sanity check, this may influence the performance
 	stop_input_hook();
+
+	// Without ksud userspace, on_boot_completed never fires and
+	// packages.list was already written before our observer was armed,
+	// so FS_CREATE/FS_MOVE won't trigger either. Scan once here so the
+	// manager APK that's already on disk actually gets crowned.
+	track_throne(false);
 }
 
 #include <linux/version.h>

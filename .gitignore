@@ -113,4 +113,5 @@ pstore/
 # Final flashable zip (built artifact — don't commit)
 CronosKSUNext-*.zip
 BlissKSUNext-*.zip
+LOS20-KSUNext-*.zip
 .claude/

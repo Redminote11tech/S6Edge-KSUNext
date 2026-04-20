@@ -4,21 +4,23 @@
 Kernel for the **Samsung Galaxy S6 Edge (SM-G925F, codename `zerolte`)** with
 **KernelSU-Next (legacy branch)** integrated.
 
-Flashable output: `BlissKSUNext-G925F-<YYYYMMDD>.zip` (AnyKernel3).
+Flashable output: `LOS20-KSUNext-G925F-<YYYYMMDD>.zip` (AnyKernel3).
 
 ## Branches
 
 | Branch | Base | Target ROM |
 | --- | --- | --- |
 | `main` | Cronos_7420 (ananjaser1211, 2019, Linux 3.10.61) | Samsung stock / older ROMs |
-| `BlissRoms` | LineageOS 20 universal7420 (Linux 3.10.108) | BlissROM Android 13/14 |
+| `BlissRoms` | LineageOS 20 universal7420 (Linux 3.10.108) | LineageOS 20 (Android 13) and derivatives |
 
 The `main` branch reproduces the original Cronos + KSU-Next integration. It
 panics early in driver probe on modern Android 13/14 userspace because Cronos
 never received the Samsung-driver bugfixes that Samsung / LineageOS accumulated
 post-2019. The `BlissRoms` branch swaps the kernel base to the LOS-20
 universal7420 tree (which those fixes merged into) and re-applies the KSU
-manual hooks there.
+manual hooks there. Despite the branch name, it targets LineageOS 20 directly
+and should work on any LOS-20-derived ROM (VoltageOS, ArrowOS, etc.) that
+uses the same universal7420 device tree.
 
 ## Supported device
 
@@ -70,13 +72,14 @@ What it does:
 2. `make exynos7420-zerolte_defconfig`.
 3. `make -j$(nproc) Image dtbs` in-tree.
 4. Pack `arch/arm64/boot/Image` (+ optional concat DTB) into `anykernel/`, zip
-   the AnyKernel3 tree into `BlissKSUNext-G925F-<date>.zip`.
+   the AnyKernel3 tree into `LOS20-KSUNext-G925F-<date>.zip`.
 
 ## Flashing
 
 Reboot into TWRP (or compatible recovery) and flash the generated
-`BlissKSUNext-G925F-<date>.zip`. AnyKernel3 repacks the device's current boot
-image with the new `Image`. Then install the KernelSU-Next manager APK.
+`LOS20-KSUNext-G925F-<date>.zip`. AnyKernel3 repacks the device's current boot
+image with the new `Image`. Then install the KernelSU-Next manager APK
+(v3.1.0 or v3.2.0; see *KernelSU-Next manager version* below).
 
 ## KernelSU-Next integration notes
 
@@ -129,11 +132,49 @@ CONFIG_KSU_MANUAL_HOOK=y
 CONFIG_OVERLAY_FS=y
 ```
 
+### Lazy bootstrap
+
+KSU-Next's built-in-driver initialisation expects either a late-load `ksud`
+binary or the upstream `/system/bin/init second_stage` + zygote `app_process`
+execve-detection to drive `apply_kernelsu_rules()`, `setup_ksu_cred()`, and
+the first `track_throne(false)` scan. Neither of those reliably fires on this
+3.10 kernel: there is no `ksud` until the manager installs one (and the
+manager can't install it until it gets root), and the execve detection misses
+Android 13's init/zygote launch on universal7420.
+
+Workaround (`kernel/KernelSU-Next/kernel/supercall/supercall.c`): on the first
+`sys_reboot` fd-install magic call from the manager, run the late-load-style
+bootstrap once — apply sepolicy rules to inject `u:r:ksu:s0`, cache the new
+SID, elevate `ksu_cred`, then synchronously `track_throne(false)` to crown
+the manager. By the time `sys_reboot` returns the fd to userspace, the
+manager's subsequent ioctl can pass the `is_manager()` / `transive_to_domain`
+checks. This is the single biggest patch that makes KSU-Next work on 3.10
+without a ksud userspace.
+
+Also in `kernel/KernelSU-Next/kernel/runtime/boot_event.c`: added
+`track_throne(false)` at the end of `on_post_fs_data()` as a belt-and-suspenders
+trigger for when the zygote execve detection does fire.
+
+### KernelSU-Next manager version
+
+The kernel advertises `KSU_VERSION=33110` (see `build.sh` `KSU_VERSION_OVERRIDE`).
+This clears both v3.1.0's (`MINIMAL_SUPPORTED_KERNEL=32310`) and v3.2.0's
+(`MINIMAL_SUPPORTED_KERNEL=33110`) version gates in the manager's `Natives.kt`.
+All ioctls v3.2.0 depends on (`SET_SEPOLICY`, `SET_INIT_PGRP`, app-profile v2,
+`GET_INFO` with LKM/MANAGER flag bits) are present in the vendored KSU-Next
+source, so the version bump is not a lie — just a workaround for the manager
+not having any other way to detect feature availability.
+
 ## Known limitations
 
 - `su_mount_ns` (per-session mount-namespace unshare) is a no-op on 3.10.
 - `nuke_ext4_sysfs` ioctl is a no-op on 3.10.
 - Kprobes-based hook mode is not available; only manual hooks.
+- SUSFS is **not** integrated — its lowest official kernel branch is `kernel-4.9`
+  and a 3.10 backport is a multi-week project.
+- First manager open after boot may show "not working" briefly; reopening the
+  app shows it crowned and working. This is a cosmetic artefact of the lazy
+  bootstrap running inside the first `sys_reboot` call.
 - Only `exynos7420-zerolte_defconfig` is built; other S6 variants (`zeroflte`,
   `noblelte`, `zenlte`) need a parallel defconfig pass.
 

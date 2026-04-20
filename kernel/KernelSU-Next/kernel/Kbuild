@@ -79,7 +79,14 @@ endif
 endif
 
 # Calculate version if git version is available
-ifdef KSU_GIT_VERSION_VALID
+ifneq ($(KSU_VERSION_OVERRIDE),)
+# BlissRoms: explicit override since we vendor KSU-Next as plain files,
+# so upstream's git-rev-count detection short-circuits to fallback=1 and
+# the manager rejects the driver as "NON-GKI not supported".
+KSU_VERSION := $(KSU_VERSION_OVERRIDE)
+$(info -- KernelSU-Next version override: $(KSU_VERSION))
+ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
+else ifdef KSU_GIT_VERSION_VALID
 # ksu_version: major * 30000 + git version for historical reasons
 $(eval KSU_VERSION=$(shell expr 30000 + $(KSU_GIT_VERSION) + 150))
 $(info -- KernelSU-Next version: $(KSU_VERSION))
@@ -92,7 +99,11 @@ $(info -- KernelSU-Next version fallback: $(KSU_VERSION_FALLBACK))
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION_FALLBACK)
 endif
 
-ifdef KSU_GIT_VERSION_VALID
+ifneq ($(KSU_TAG_OVERRIDE),)
+KSU_VERSION_TAG := $(KSU_TAG_OVERRIDE)
+$(info -- KernelSU-Next tag override: $(KSU_VERSION_TAG))
+ccflags-y += -DKSU_VERSION_TAG=\"$(KSU_VERSION_TAG)\"
+else ifdef KSU_GIT_VERSION_VALID
 $(eval KSU_VERSION_TAG=$(KSU_GIT_TAG))
 $(info -- KernelSU-Next tag: $(KSU_VERSION_TAG))
 ccflags-y += -DKSU_VERSION_TAG=\"$(KSU_VERSION_TAG)\"
